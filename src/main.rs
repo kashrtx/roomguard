@@ -22,6 +22,7 @@ mod single;
 mod theme;
 mod update;
 mod util;
+mod recovery;
 mod views;
 mod vision;
 

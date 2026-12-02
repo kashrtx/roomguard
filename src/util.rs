@@ -240,25 +240,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_file_name(format!(".roomguard-save-{}.tmp", random_token(16)));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        if path.file_name().is_some_and(|name| name == "config.json") {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        #[cfg(unix)]
-        if path.file_name().is_some_and(|name| name == "config.json") {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    std::fs::rename(&tmp, path)
+    let mut file = options.open(&tmp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Saving happens on one background thread, so a slow disk (antivirus
@@ -303,15 +300,28 @@ fn save_queue() -> &'static SaveQueue {
 
 fn save_worker(q: &'static SaveQueue) {
     set_thread_priority(prio::BACKGROUND);
+    let mut next_audit = Instant::now() + Duration::from_secs(15);
     loop {
-        let (path, bytes) = {
-            let mut st = lock_saves(q);
-            while st.pending.is_empty() {
-                st = q.wake.wait(st).unwrap_or_else(|p| p.into_inner());
+        if Instant::now() >= next_audit {
+            crate::recovery::audit(&data_dir());
+            next_audit = Instant::now() + Duration::from_secs(15);
+        }
+        let job = {
+            let left = next_audit.saturating_duration_since(Instant::now());
+            let mut st = match q.wake.wait_timeout_while(lock_saves(q), left, |st| st.pending.is_empty()) {
+                Ok((st, _)) => st,
+                Err(error) => error.into_inner().0,
+            };
+            if st.pending.is_empty() {
+                None
+            } else {
+                let (path, bytes) = st.pending.remove(0);
+                st.writing = Some((path.clone(), bytes.clone()));
+                Some((path, bytes))
             }
-            let (path, bytes) = st.pending.remove(0);
-            st.writing = Some((path.clone(), bytes.clone()));
-            (path, bytes)
+        };
+        let Some((path, bytes)) = job else {
+            continue;
         };
         write_now(&path, &bytes);
         let mut st = lock_saves(q);
@@ -377,6 +387,10 @@ pub fn save_json<T: serde::Serialize>(path: &Path, value: &T) -> bool {
 }
 
 fn write_now(path: &Path, bytes: &[u8]) -> bool {
+    let _guard = crate::recovery::lock();
+    if !crate::recovery::save(path, bytes) {
+        return false;
+    }
     // Once per run, keep the last known good copy as a backup.
     let first_save = BACKED_UP
         .lock()
@@ -406,6 +420,8 @@ fn write_now(path: &Path, bytes: &[u8]) -> bool {
 pub fn wipe_data() {
     flush_saves(Duration::from_secs(4));
     let dir = data_dir();
+    let _guard = crate::recovery::lock();
+    crate::recovery::erase(&dir);
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
@@ -429,12 +445,22 @@ pub fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
             return Some(v);
         }
     }
+    let _guard = crate::recovery::lock();
+    if let Some(value) = crate::recovery::restore(path) {
+        return Some(value);
+    }
     for candidate in [path.to_path_buf(), path.with_extension("bak")] {
         let Ok(bytes) = std::fs::read(&candidate) else {
             continue;
         };
         match serde_json::from_slice::<T>(&bytes) {
-            Ok(v) => return Some(v),
+            Ok(v) => {
+                crate::recovery::seed(path, &bytes);
+                if candidate != path && crate::recovery::is_protected(path) {
+                    let _ = write_atomic(path, &bytes);
+                }
+                return Some(v);
+            }
             Err(e) => {
                 log(&format!("{} could not be read ({}), trying the backup", candidate.display(), e));
                 let keep = candidate.with_extension(format!("corrupt-{}", now_ms()));

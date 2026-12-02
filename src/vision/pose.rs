@@ -459,12 +459,16 @@ fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
 pub struct PoseResult {
     pub people: Vec<Person>,
     pub ms: f32,
+    pub captured_at: Instant,
+    pub face_frame: Option<Arc<Rgb>>,
 }
 
 /// One frame for the body networks, with where to look closer.
 pub struct PoseJob {
     pub img: Arc<Rgb>,
     pub zooms: Vec<NRect>,
+    pub captured_at: Instant,
+    pub verify_face: bool,
 }
 
 pub const POSE_LOADING: u8 = 0;
@@ -510,7 +514,8 @@ impl PoseWorker {
                     }
                 };
                 let ms = t.elapsed().as_secs_f32() * 1000.0;
-                if out.send(PoseResult { people, ms }).is_err() {
+                let face_frame = job.verify_face.then_some(job.img);
+                if out.send(PoseResult { people, ms, captured_at: job.captured_at, face_frame }).is_err() {
                     break;
                 }
             }

@@ -579,6 +579,8 @@ impl HomeUi {
                 ui.set_max_width(content_w - 16.0);
                 let home = &mut cfg.home_assistant;
                 *changed |= ui.checkbox(&mut home.publish_status, "Publish RoomGuard's status as sensor.roomguard_alarm").changed();
+                *changed |= ui.add_enabled(!view.armed, egui::Checkbox::new(&mut home.watchdog, "Send armed check-ins to Home Assistant")).changed();
+                ui.label(theme::muted("Install the RoomGuard watchdog package on a separate Home Assistant device to get an alert if this PC goes offline."));
                 wrapped_muted(
                     ui,
                     "Home Assistant sees RoomGuard as disarmed, arming, armed_away, armed_home, armed_night, pending or triggered, with the alarm zones, troubles and AC power as attributes. RoomGuard also fires roomguard_state and roomguard_alarm events for your automations. Codes are never sent.",

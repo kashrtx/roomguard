@@ -314,7 +314,7 @@ impl SetupView {
         if ui.checkbox(&mut cfg.camera.faces, "Recognize faces").changed() {
             *changed = true;
         }
-        if cfg.camera.faces && ui.checkbox(&mut cfg.camera.face_disarm, "Disarm automatically when it recognizes me during entry delay").changed() {
+        if cfg.camera.faces && ui.checkbox(&mut cfg.camera.face_disarm, "Allow face disarm with a head-turn check").changed() {
             *changed = true;
         }
 

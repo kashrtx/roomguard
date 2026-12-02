@@ -540,6 +540,41 @@ impl RoomGuardApp {
         56.0
     }
 
+    fn face_entry_banner(&self, ctx: &egui::Context, view: &View) {
+        if view.status != StatusKind::Entry {
+            return;
+        }
+        let prompt = self.cam.shared.lock().ok().and_then(|shared| shared.face_prompt);
+        if let Some(prompt) = prompt {
+            egui::TopBottomPanel::top("face-entry-prompt").show(ctx, |ui| {
+                ui.label(RichText::new(prompt.text()).color(theme::AMBER));
+            });
+        }
+    }
+
+    fn trouble_banner(&mut self, ctx: &egui::Context, view: &View, changed: &mut bool) {
+        let Some(first) = view.vista_trouble_details.first() else {
+            return;
+        };
+        let audible = self.cfg.sound.vista_trouble_sound;
+        let caption = if audible { "Keypad trouble" } else { "Keypad trouble · muted" };
+        egui::TopBottomPanel::top("vista-trouble").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(caption).color(theme::AMBER));
+                ui.label(first).on_hover_text(view.vista_trouble_details.join("\n"));
+                if view.vista_trouble_details.len() > 1 {
+                    ui.label(theme::muted(format!("+{}", view.vista_trouble_details.len() - 1)))
+                        .on_hover_text(view.vista_trouble_details.join("\n"));
+                }
+                let label = if audible { "Mute trouble beeps" } else { "Play trouble beeps" };
+                if !view.armed && ui.small_button(label).clicked() {
+                    self.cfg.sound.vista_trouble_sound = !audible;
+                    *changed = true;
+                }
+            });
+        });
+    }
+
     fn wall(&mut self, ui: &mut egui::Ui, view: &View, t: f64, keypad_only: bool, changed: &mut bool) {
         let rect = ui.max_rect();
         let p = ui.painter().clone();
@@ -859,6 +894,13 @@ impl RoomGuardApp {
             self.settings.open = false;
         }
         self.top_bar(ctx, &view, layout_locked, &mut changed);
+        self.trouble_banner(ctx, &view, &mut changed);
+        self.face_entry_banner(ctx, &view);
+        if let Some(notice) = &view.recovery_notice {
+            egui::TopBottomPanel::top("state-recovery").show(ctx, |ui| {
+                ui.label(RichText::new(notice).color(theme::AMBER));
+            });
+        }
         let keypad_only = layout_locked || self.cfg.ui.keypad_only;
         if !keypad_only && self.cfg.ui.show_camera_sidebar {
             self.left_panel(ctx, &view, &mut changed);

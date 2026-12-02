@@ -31,7 +31,7 @@ You don't need any alarm experience to use RoomGuard:
 - **Your webcam is a multi-zone sensor.** Zone 1 is your **Doorway** (entry/exit delay + visual door contact) and Zone 2 is **Room Motion** (interior motion detector, automatically inactive in Stay mode). You can also draw boxes for any additional panel zone (`Z01`-`Z08`) directly on the **Room map** or **Live** view, with per-zone **Contact** or **Motion** monitoring.
 - **Smart person & limb detection.** Powered by pure-Rust neural networks (RTMDet-Nano + RTMPose-Tiny 17-joint skeleton, Kinect-style). Static objects like posters, hanging clothes, furniture, and lighting shifts are ignored, while a real person (or an arm/leg reaching into the doorway or a drawn zone) is caught even if their face isn't visible.
 - **Fresh empty-room calibration every launch.** Automatically calibrates your empty room and closed contacts on startup with lighting-invariant edge and intensity matching, so new or moved objects and shadows don't cause false alarms while opening a watched door or window trips its zone immediately.
-- **Offline face disarm.** Optionally enroll your face in **Settings -> Camera** so RoomGuard can automatically disarm during entry delay when it recognizes you. Everything stays 100% local on your computer.
+- **Local face disarm.** Enroll your face and enable **Allow face disarm with a head-turn check** in **Settings → Camera**. During a local panel's entry delay, follow the on-screen turn and return prompts or enter your code. Face processing stays on your computer.
 - **Authentic synthesized audio.** Every keypad buzzer, VG6160V voice announcement, phone-line Contact ID tone, and all four sirens (**WAVE-2F Horn Siren**, **Master Blaster Motor Siren**, **RX-7C Indoor Piezo**, and **10 inch motor bell**) are synthesized live from physical models and measurements of the real hardware. Under **Settings → Sound**, choose separate outputs for keypad tones and voice, and for the siren. Leave the siren on **Same as keypad** to use one speaker. The Test buttons check each selected output.
 - **Simulated monitoring center & phone alerts.** A built-in operator chats and calls on alarms (simulated only, nobody is ever dispatched), and free push alerts with camera snapshots can be sent to your phone via [ntfy](https://ntfy.sh) with no account required.
 - **Battery & CPU friendly.** Adaptive idle audio, background-priority body tracking, and automatic power-saving when minimized keep CPU, GPU, and laptop battery usage low.
@@ -103,6 +103,16 @@ Select **Test microphone**, speak for three seconds, and listen for playback thr
 Open **Layout** in the top bar to show or hide **Camera & zones** and **Monitoring & history** independently. Choose **Keypad only** to give the keypad the whole wall. **Exit keypad view** restores your sidebar choices.
 
 Turn on **Lock keypad view when armed** to switch to the keypad automatically when arming begins. The sidebars and setup controls stay hidden until you disarm by touch or keyboard. Monitoring and notifications keep running in keypad view.
+
+## Security and recovery
+
+VISTA trouble beeps are muted by default. The keypad, trouble notice, and event history still show the fault. Use **Play trouble beeps** on the notice or **Settings → Sound** to restore the original cadence. Entry tones, chimes, and alarm sounders still work.
+
+RoomGuard keeps recovery copies of settings, panel state and codes, and enrolled faces outside its data folder. It checks during startup and every 15 seconds while running. If a file disappears or changes, RoomGuard restores the saved copy and reports it in the app, event history, and enabled trouble alerts. The **Start fresh** action erases the recovery copies too. Use the in-app settings to make changes. These copies and the live files are under your OS account; anyone with control of that account can reach both locations.
+
+Face recognition for disarming is optional and begins disabled on new installations. The check requires a random left or right turn and a new match after facing forward. This adds protection against moving or rotating a still photo. It uses a normal webcam, so use a code for stronger protection against video replays. A code is always available, and face disarm is limited to a local panel's entry countdown.
+
+A separate Home Assistant instance can watch for [missed armed check-ins and send an ntfy alert](docs/HOME_ASSISTANT_WINDOWS.md#alert-when-the-roomguard-pc-goes-offline). A standard account and the existing keypad layout lock can be used on a shared PC. The watchdog runs outside RoomGuard, so a process kill, PC power loss or network outage can still raise an alert.
 
 ## Phone alerts and quiet monitoring
 

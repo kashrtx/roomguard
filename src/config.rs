@@ -157,7 +157,6 @@ pub struct CameraCfg {
     pub door_contact: bool,
     pub faces: bool,
     pub face_disarm: bool,
-    pub liveness: bool,
     /// 1 relaxed, 2 balanced, 3 strict.
     pub strictness: u8,
     pub auto_frame: bool,
@@ -179,8 +178,7 @@ impl Default for CameraCfg {
             ignore: Vec::new(),
             door_contact: true,
             faces: true,
-            face_disarm: true,
-            liveness: true,
+            face_disarm: false,
             strictness: 2,
             auto_frame: false,
             learn_map: true,
@@ -275,6 +273,7 @@ pub struct SoundCfg {
     pub wave2_warble: bool,
     /// Play the communicator's phone line tones while it reports.
     pub line_audio: bool,
+    pub vista_trouble_sound: bool,
 }
 
 impl Default for SoundCfg {
@@ -289,6 +288,7 @@ impl Default for SoundCfg {
             siren_output: None,
             wave2_warble: true,
             line_audio: false,
+            vista_trouble_sound: false,
         }
     }
 }

@@ -130,7 +130,7 @@ fn all_panels_follow_physical_arming_and_keep_guarding_when_the_link_drops() {
         assert!(p.physical_unavailable_since.is_some());
         assert_ne!(p.troubles & crate::engine::panel::tb::HOME_PANEL, 0);
         keys(&mut p, "12341", t + secs(491));
-        assert!(!p.face_recognized("Tester", t + secs(491)));
+        assert!(!p.face_verified("Tester", t + secs(490), t + secs(491)));
         assert_eq!(p.armed.unwrap().mode, ArmMode::Away);
 
         let mut saved = p.to_save(true);
@@ -1236,6 +1236,7 @@ fn the_vista_follows_its_user_guide() {
 
     // A trouble beeps rapidly until any key is pressed.
     p.inputs.cam_enabled = true;
+    p.vista_trouble_sound = true;
     p.inputs.cam_covered = true;
     p.tick(t0 + secs(150), 0);
     assert!(matches!(p.sounder_sent, Pattern::Beeps { period_ms: 160, .. }), "rapid trouble beeping");
@@ -1575,11 +1576,12 @@ fn final_audit_audio_sync_vista_maximum_and_manual_rules() {
     keys(&mut v2, "12344", t0);
     v2.tick(t0 + secs(65), 0);
     assert!(matches!(v2.armed, Some(a) if a.mode == ArmMode::Stay && a.no_entry), "MAXIMUM + *84 with no exit becomes INSTANT");
-    // Face-disarm on Vista disarms cleanly and schedules status voice.
-    v2.set_zone(3, true, false, false, t0 + secs(70)); // instant alarm so face_recognized can disarm
+    // Face verification cannot silence an alarm after an instant zone trips.
+    v2.face_disarm = true;
+    v2.set_zone(3, true, false, false, t0 + secs(70));
     v2.tick(t0 + secs(70), 0);
-    assert!(v2.face_recognized("Tester", t0 + secs(71)));
-    assert!(v2.armed.is_none());
+    assert!(!v2.face_verified("Tester", t0 + secs(70), t0 + secs(71)));
+    assert!(v2.armed.is_some());
 
     // 6. PC1550 [32] opt 1 suppresses AC trouble, [34] opt 2 squawks bell on exit.
     let mut p15 = panel(Model::Pc1550);
@@ -3663,4 +3665,58 @@ fn quiet_intrusion_does_not_forward_an_audible_ha_trigger() {
     assert!(!p.out.iter().any(|o| matches!(o, Out::HaPanelCmd(HaPanelCmd::Trigger))));
     p.trigger(AlarmKind::Fire, 0, true, true, now);
     assert!(p.out.iter().any(|o| matches!(o, Out::HaPanelCmd(HaPanelCmd::Trigger))));
+}
+
+#[test]
+fn vista_trouble_defaults_to_quiet_and_leaves_alarm_audio_intact() {
+    let now = Instant::now();
+    let mut p = panel(Model::Vista20p);
+    p.inputs.audio_ok = false;
+    p.tick(now, 0);
+    assert!(p.vista_trouble_details().iter().any(|text| text == "Bell circuit"));
+    assert_eq!(p.sounder_sent, Pattern::Off);
+    p.vista_trouble_sound = true;
+    p.tick(now + secs(1), 0);
+    assert!(matches!(p.sounder_sent, Pattern::Beeps { period_ms: 160, .. }));
+    p.vista_trouble_sound = false;
+    p.tick(now + secs(2), 0);
+    assert_eq!(p.sounder_sent, Pattern::Off);
+    p.trigger(AlarmKind::Fire, 0, true, false, now + secs(3));
+    p.tick(now + secs(3), 0);
+    assert!(p.local_bell_active(now + secs(3)));
+    assert!(matches!(p.sounder_sent, Pattern::Beeps { count: 3, .. }));
+}
+
+#[test]
+fn face_verification_can_only_disarm_the_current_entry_delay() {
+    for model in [Model::Pc1550, Model::Pc1832, Model::Vista20p] {
+        let now = Instant::now();
+        let mut p = panel(model);
+        p.face_disarm = true;
+        assert!(p.arm(ArmHow::AwayKey, 1, now));
+        p.tick(now + secs(240), 0);
+        let entry = now + secs(242);
+        p.set_zone(1, true, false, false, entry);
+        assert_eq!(p.face_check_entry(entry), Some(entry));
+        assert!(!p.face_verified("Owner", now, entry + secs(4)));
+        assert!(!p.face_verified("Owner", entry, entry + secs(240)));
+        assert!(p.face_verified("Owner", entry, entry + secs(5)));
+        assert!(!p.is_on());
+    }
+}
+
+#[test]
+fn watchdog_checks_in_immediately_on_arm_disarm_and_reconnect() {
+    use crate::home_assistant::Watchdog;
+
+    let now = Instant::now();
+    let mut watchdog = Watchdog::default();
+    assert_eq!(watchdog.update(Some(false), now), Some(false));
+    assert_eq!(watchdog.update(Some(false), now + secs(60)), None);
+    assert_eq!(watchdog.update(Some(true), now + secs(61)), Some(true));
+    assert_eq!(watchdog.update(Some(true), now + secs(90)), None);
+    assert_eq!(watchdog.update(Some(true), now + secs(91)), Some(true));
+    assert_eq!(watchdog.update(None, now + secs(92)), None);
+    assert_eq!(watchdog.update(Some(true), now + secs(93)), Some(true));
+    assert_eq!(watchdog.update(Some(false), now + secs(94)), Some(false));
 }

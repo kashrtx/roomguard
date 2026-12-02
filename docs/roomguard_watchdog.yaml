@@ -1,0 +1,90 @@
+# Home Assistant package for one RoomGuard installation.
+# Run Home Assistant on a device that stays on if the RoomGuard PC stops.
+# Enable armed check-ins under Settings > Home Assistant > Alerts in Home Assistant.
+input_boolean:
+  roomguard_watchdog_armed:
+    name: RoomGuard watchdog armed
+  roomguard_watchdog_offline:
+    name: RoomGuard missed a check-in
+
+timer:
+  roomguard_watchdog:
+    name: RoomGuard armed check-in
+    duration: "00:02:00"
+    restore: true
+
+automation:
+  - id: roomguard_watchdog_receive
+    alias: RoomGuard watchdog receives a check-in
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: roomguard_watchdog
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.armed is boolean }}"
+    actions:
+      - if:
+          - condition: template
+            value_template: "{{ trigger.event.data.armed }}"
+        then:
+          # Restart the timer first so the timeout cannot observe an old idle timer.
+          - action: timer.start
+            target:
+              entity_id: timer.roomguard_watchdog
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.roomguard_watchdog_armed
+        else:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.roomguard_watchdog_armed
+          - action: timer.cancel
+            target:
+              entity_id: timer.roomguard_watchdog
+      - if:
+          - condition: state
+            entity_id: input_boolean.roomguard_watchdog_offline
+            state: "on"
+        then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.roomguard_watchdog_offline
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: roomguard_watchdog
+
+  - id: roomguard_watchdog_timeout
+    alias: RoomGuard watchdog reports a missed check-in
+    mode: single
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.roomguard_watchdog
+      # Also catches a timer expiring during a Home Assistant restart.
+      - trigger: time_pattern
+        seconds: "/30"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.roomguard_watchdog_armed
+        state: "on"
+      - condition: state
+        entity_id: timer.roomguard_watchdog
+        state: "idle"
+      - condition: state
+        entity_id: input_boolean.roomguard_watchdog_offline
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.roomguard_watchdog_offline
+      - action: persistent_notification.create
+        data:
+          notification_id: roomguard_watchdog
+          title: RoomGuard missed a check-in
+          message: RoomGuard was armed and has stopped checking in. Check the PC, power, and network.
+      - event: roomguard_watchdog_offline
+        event_data:
+          title: RoomGuard missed a check-in
+          message: RoomGuard was armed and has stopped checking in.

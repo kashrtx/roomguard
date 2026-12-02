@@ -204,3 +204,41 @@ RoomGuard never sends your code to these, and the lab panel has no code in its Y
 ## When Home Assistant goes offline
 
 RoomGuard treats Home Assistant sensors like a wireless panel treats its sensors. If Home Assistant restarts, or a sensor or ESPHome device drops out briefly, every zone keeps its last known state and nothing beeps. Only a sensor, or the whole link, that stays gone for 3 minutes becomes a trouble, shown the way your keypad normally shows a supervision trouble. Everything clears by itself when Home Assistant is back, and an alarm that started while the link was down is still announced as soon as it returns.
+
+## Alert when the RoomGuard PC goes offline
+
+Run Home Assistant on a device with its own power and network connection. The Windows VM in the test lab can show how this works, but it goes offline with its host PC.
+
+1. Copy [`roomguard_watchdog.yaml`](roomguard_watchdog.yaml) into your Home Assistant packages directory. Use the same package loading and configuration-check steps as for the test lab.
+2. In RoomGuard, connect Home Assistant and enable **Settings → Home Assistant → Alerts in Home Assistant → Send armed check-ins to Home Assistant** while disarmed.
+3. Arm once and verify that `timer.roomguard_watchdog` becomes active in Home Assistant. RoomGuard renews it every 30 seconds. After two minutes without a check-in, Home Assistant creates one persistent notification and fires `roomguard_watchdog_offline`. A new check-in clears the notification, and disarming cancels the timer.
+4. Test by disconnecting the RoomGuard PC from the network while armed. Verify the notice on the separate device, then reconnect and disarm normally.
+
+The package supervises one RoomGuard installation per Home Assistant instance. If Home Assistant runs on the same PC, a loss of the PC takes down both sides of the watchdog.
+
+### Send the outage to ntfy
+
+Add the following blocks to the Home Assistant package and replace the ntfy URL in `secrets.yaml` with your topic's publish URL. For a private topic, add an authorization header under `headers` using a separate secret. The Home Assistant host needs permission to publish to that topic.
+
+```yaml
+rest_command:
+  roomguard_watchdog_ntfy:
+    url: !secret roomguard_watchdog_topic_url
+    method: POST
+    headers:
+      Title: RoomGuard missed a check-in
+      Priority: "4"
+    payload: RoomGuard was armed and has stopped checking in.
+```
+
+Append this item to the package's existing `automation:` list.
+
+```yaml
+  - id: roomguard_watchdog_ntfy_alert
+    alias: RoomGuard watchdog sends ntfy alert
+    triggers:
+      - trigger: event
+        event_type: roomguard_watchdog_offline
+    actions:
+      - action: rest_command.roomguard_watchdog_ntfy
+```

@@ -529,19 +529,6 @@ impl FaceDb {
         }
     }
 
-    /// Adds one more confirmed sample, keeping the original enrollment and
-    /// the most recent learned faces.
-    pub fn add_sample(&mut self, name: &str, sample: &[u8]) {
-        if let Some(p) = self.people.iter_mut().find(|p| p.name == name) {
-            p.samples.push(util::hex_encode(sample));
-            if p.samples.len() > 60 {
-                p.samples.remove(24);
-            }
-            let decoded: Vec<Vec<u8>> = p.samples.iter().filter_map(|s| util::hex_decode(s)).collect();
-            p.threshold = threshold_for(&decoded);
-        }
-    }
-
     pub fn remove(&mut self, name: &str) {
         self.people.retain(|p| p.name != name);
     }

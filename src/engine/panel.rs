@@ -221,7 +221,6 @@ pub enum Out {
     PhoneReport(Report),
     Snapshot(String),
     Save,
-    LearnFace,
     Disarmed { after_alarm: bool },
     Armed(bool),
     HaPanelCmd(HaPanelCmd),
@@ -364,6 +363,7 @@ pub struct Panel {
     pub ha_external_siren: Option<BellPattern>,
     pub ha_external_siren_label: Option<String>,
     pub quiet_intrusion: bool,
+    pub vista_trouble_sound: bool,
     pub home_sensor_unavailable: bool,
     pub following_panel: bool,
     pub panel_link: PanelLink,
@@ -525,6 +525,7 @@ impl Panel {
             ha_external_siren: None,
             ha_external_siren_label: None,
             quiet_intrusion: false,
+            vista_trouble_sound: false,
             home_sensor_unavailable: false,
             following_panel,
             panel_link: if following_panel { PanelLink::FollowOnly } else { PanelLink::Independent },
@@ -599,7 +600,7 @@ impl Panel {
             next_report: 0,
             fire_reset_until: None,
             owner,
-            face_disarm: true,
+            face_disarm: false,
             vista_mode: VistaKp::Normal,
             vista_armed_by_inst: false,
             vista_sounder_mute_until: None,
@@ -2594,9 +2595,6 @@ impl Panel {
                 self.log(EvKind::Program, format!("One-time code {} used and cleared", slot));
                 self.out.push(Out::Save);
             }
-            if self.entry.is_none() {
-                self.out.push(Out::LearnFace);
-            }
         } else if self.alarms.iter().any(|a| !a.silenced) {
             self.last_entered_code = Some(code.to_string());
             self.silence(user, now);
@@ -3302,7 +3300,9 @@ impl Panel {
             return;
         }
         if c.kind == ZoneKind::DayZone && self.armed.is_none() && self.exit.is_none() {
-            self.beeps(3);
+            if self.model != Model::Vista20p || self.vista_trouble_sound {
+                self.beeps(3);
+            }
             self.log(EvKind::Trouble, format!("Day zone {} ({}) opened while disarmed", z, self.label(z)));
             return;
         }
@@ -3913,13 +3913,20 @@ impl Panel {
         }
     }
 
-    /// The camera recognized an enrolled person.
-    pub fn face_recognized(&mut self, name: &str, now: Instant) -> bool {
-        if self.following_panel || !self.face_disarm {
-            return false;
+    pub fn face_check_entry(&self, now: Instant) -> Option<Instant> {
+        if self.panel_link != PanelLink::Independent || !self.face_disarm || self.armed.is_none()
+            || self.alarms.iter().any(|alarm| !alarm.silenced)
+        {
+            return None;
         }
-        let entering = self.entry.is_some() || (self.armed.is_some() && self.alarm_sounding(now));
-        if !entering {
+        self.entry.as_ref()
+            .filter(|entry| !entry.exit_fault && now < entry.started + entry.dur)
+            .map(|entry| entry.started)
+    }
+
+    /// A matched face completed this entry delay's head-turn check.
+    pub fn face_verified(&mut self, name: &str, entry: Instant, now: Instant) -> bool {
+        if self.face_check_entry(now) != Some(entry) {
             return false;
         }
         let master = match self.model {
@@ -3927,7 +3934,7 @@ impl Panel {
             Model::Pc1832 => 40,
             Model::Vista20p => 2,
         };
-        self.log(EvKind::Disarm, format!("Recognized {} at the camera", name));
+        self.log(EvKind::Disarm, format!("Disarmed after a head-turn check for {}", name));
         if self.model == Model::Vista20p {
             self.vista_mode = VistaKp::Normal;
             self.buf.clear();
@@ -4145,6 +4152,22 @@ impl Panel {
             .collect()
     }
 
+    pub fn vista_trouble_details(&self) -> Vec<String> {
+        if self.model != Model::Vista20p {
+            return Vec::new();
+        }
+        let mut details = self.trouble_list();
+        if self.armed.is_none() && self.exit.is_none() {
+            for z in 1..=self.n() {
+                let zone = self.zones[z - 1];
+                if self.cfg(z).kind == ZoneKind::DayZone && zone.open && !zone.bypassed {
+                    details.push(format!("Zone {:02} · {}", z, self.label(z)));
+                }
+            }
+        }
+        details
+    }
+
     pub(crate) fn mute_alarm_kind(&self, kind: AlarmKind) -> bool {
         self.quiet_intrusion && matches!(kind, AlarmKind::Burglary | AlarmKind::Tamper)
     }
@@ -4341,7 +4364,11 @@ impl Panel {
             return Pattern::Beeps { on_ms: 100, off_ms: 120, count: if late { 2 } else { 1 }, period_ms: 30_000 };
         }
         let unacked = self.troubles & !self.trouble_ack;
-        let silent_troubles = self.model == Model::Pc1832 && self.ee.toggle(self.model, "023", 7);
+        let silent_troubles = match self.model {
+            Model::Vista20p => !self.vista_trouble_sound,
+            Model::Pc1832 => self.ee.toggle(self.model, "023", 7),
+            Model::Pc1550 => false,
+        };
         if unacked != 0 && !silent_troubles && self.armed.is_none() && !self.is_programming() {
             if self.model == Model::Vista20p {
                 // "RAPID BEEPING: trouble (CHECK), system low battery, bell

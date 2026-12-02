@@ -45,6 +45,31 @@ pub const SUPERVISION_GRACE: Duration = Duration::from_secs(180);
 
 /// The entity RoomGuard keeps up to date with its own status.
 pub const STATUS_ENTITY: &str = "sensor.roomguard_alarm";
+pub const WATCHDOG_EVENT: &str = "roomguard_watchdog";
+
+#[derive(Default)]
+pub struct Watchdog {
+    last: Option<(bool, Instant)>,
+}
+
+impl Watchdog {
+    /// Check in on arm/disarm and once every 30 seconds while armed.
+    pub fn update(&mut self, armed: Option<bool>, now: Instant) -> Option<bool> {
+        let Some(armed) = armed else {
+            self.last = None;
+            return None;
+        };
+        let due = self.last.map_or(true, |(previous, at)| {
+            previous != armed || (armed && now.saturating_duration_since(at) >= Duration::from_secs(30))
+        });
+        if !due {
+            return None;
+        }
+        self.last = Some((armed, now));
+        Some(armed)
+    }
+}
+
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -81,6 +106,7 @@ pub struct Config {
     /// `roomguard_state` and `roomguard_alarm` events for automations.
     #[serde(default = "default_true")]
     pub publish_status: bool,
+    pub watchdog: bool,
     /// Show a Home Assistant notification while an alarm is going off.
     #[serde(default = "default_true")]
     pub alarm_notifications: bool,
@@ -107,6 +133,7 @@ impl Default for Config {
             learned_exit_stay: None,
             learned_entry: None,
             publish_status: true,
+            watchdog: false,
             alarm_notifications: true,
             notify_service: String::new(),
         }

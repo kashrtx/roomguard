@@ -140,6 +140,8 @@ pub struct View {
     pub siren: SirenModel,
     pub hold: Option<(Key, f32)>,
     pub troubles: Vec<String>,
+    pub vista_trouble_details: Vec<String>,
+    pub recovery_notice: Option<String>,
     pub events: Arc<Vec<EventRow>>,
     pub chat: Arc<Vec<ChatMsg>>,
     pub call: Option<CallView>,
@@ -267,6 +269,8 @@ impl Default for View {
             siren: SirenModel::Wave2F,
             hold: None,
             troubles: Vec::new(),
+            vista_trouble_details: Vec::new(),
+            recovery_notice: None,
             events: Arc::new(Vec::new()),
             chat: Arc::new(Vec::new()),
             call: None,
@@ -392,6 +396,7 @@ struct Engine {
     view: Arc<Mutex<Arc<View>>>,
     power: Power,
     last_power: Option<Instant>,
+    recovery_notice: Option<String>,
     last_cam_check: Instant,
     grace_until: Instant,
     save_due: Option<Instant>,
@@ -413,6 +418,7 @@ struct Engine {
     alert_sequence: u64,
     entry_evidence: Option<(u16, Instant)>,
     last_face_log: Option<Instant>,
+    face_check_entry: Option<Instant>,
     last_stranger: Option<Instant>,
     last_buzzer: u8,
     awake: crate::power::KeepAwake,
@@ -439,6 +445,7 @@ struct Engine {
     ha_status_at: Option<Instant>,
     ha_status_check: Option<Instant>,
     ha_status_online: bool,
+    ha_watchdog: ha::Watchdog,
     ha_state_name: Option<&'static str>,
     ha_alarm_notified: bool,
     ha_bell_cmd_until: Option<Instant>,
@@ -469,6 +476,7 @@ impl Engine {
             view,
             power: Power::new(),
             last_power: None,
+            recovery_notice: None,
             last_cam_check: now,
             grace_until: now + Duration::from_secs(12),
             save_due: None,
@@ -490,6 +498,7 @@ impl Engine {
             alert_sequence: 0,
             entry_evidence: None,
             last_face_log: None,
+            face_check_entry: None,
             last_stranger: None,
             last_buzzer,
             awake: crate::power::KeepAwake::new(),
@@ -515,6 +524,7 @@ impl Engine {
             ha_status_at: None,
             ha_status_check: None,
             ha_status_online: false,
+            ha_watchdog: ha::Watchdog::default(),
             ha_state_name: None,
             ha_alarm_notified: false,
             ha_bell_cmd_until: None,
@@ -566,6 +576,7 @@ impl Engine {
         self.panel.inputs.cam_covered = self.cam_covered;
         self.panel.inputs.net_watch = self.cfg.operator.phone_alerts;
         self.panel.quiet_intrusion = self.cfg.operator.quiet_intrusion;
+        self.panel.vista_trouble_sound = self.cfg.sound.vista_trouble_sound;
         self.panel.camera_zone = self.cfg.camera.camera_mask();
         self.panel.dirty = true;
     }
@@ -1148,7 +1159,15 @@ impl Engine {
                     self.last_face_log = Some(now);
                     self.panel.log(EvKind::Camera, format!("Recognized {}", name));
                 }
-                self.panel.face_recognized(&name, now);
+            }
+            VisionEvent::FaceVerified { name, entry, at } => {
+                if self.face_check_entry == Some(entry)
+                    && now.saturating_duration_since(at) <= Duration::from_secs(1)
+                    && self.cam_online && !self.cam_covered
+                {
+                    self.face_check_entry = None;
+                    self.panel.face_verified(&name, entry, now);
+                }
             }
             VisionEvent::Stranger => {
                 let armed = self.panel.armed.is_some();
@@ -1754,6 +1773,15 @@ impl Engine {
         }
     }
 
+    fn send_watchdog(&mut self, now: Instant) {
+        let state_known = self.panel.panel_link == ha::PanelLink::Independent
+            || self.panel.physical_state.is_some();
+        let active = self.cfg.home_assistant.watchdog && self.home.online && state_known;
+        if let Some(armed) = self.ha_watchdog.update(active.then(|| self.panel.is_on()), now) {
+            self.hub.fire_event(self.hub_epoch, ha::WATCHDOG_EVENT, serde_json::json!({ "armed": armed }));
+        }
+    }
+
     /// Keeps Home Assistant told what RoomGuard is doing: the
     /// `sensor.roomguard_alarm` status, `roomguard_state` and
     /// `roomguard_alarm` events, and alarm notifications. Codes are never
@@ -1877,6 +1905,9 @@ impl Engine {
         if busy {
             // Keep HA panel PIN, siren outputs, and sync preferences editable even while armed
             // so a wrong PIN can never trap the user out of disarming!
+            new.camera.faces = self.cfg.camera.faces;
+            new.camera.face_disarm = self.cfg.camera.face_disarm;
+            new.camera.strictness = self.cfg.camera.strictness;
             let pin = new.home_assistant.panel_code;
             let sirens = new.home_assistant.siren_outputs;
             let zones_trigger = new.home_assistant.ha_zones_trigger_alarm;
@@ -2006,6 +2037,7 @@ impl Engine {
         self.panel.inputs.cam_covered = self.cam_covered;
         self.panel.inputs.net_watch = self.cfg.operator.phone_alerts;
         self.panel.quiet_intrusion = self.cfg.operator.quiet_intrusion;
+        self.panel.vista_trouble_sound = self.cfg.sound.vista_trouble_sound;
         let mask = self.cfg.camera.camera_mask();
         for i in 0..8 {
             if !mask[i] {
@@ -2140,8 +2172,7 @@ impl Engine {
                 }
                 Out::Snapshot(reason) if self.cfg.camera.enabled => self.cam.send(CamCmd::Snapshot(reason)),
                 Out::Save => self.save_due = Some(now + Duration::from_millis(400)),
-                Out::LearnFace if self.cfg.camera.enabled => self.cam.send(CamCmd::LearnOwner),
-                Out::Snapshot(_) | Out::LearnFace => {}
+                Out::Snapshot(_) => {}
                 Out::Disarmed { after_alarm } => {
                     self.entry_evidence = None;
                     if self.home.online && (self.ha_bell_active || self.panel.ha_external_siren.is_some()) {
@@ -2409,6 +2440,11 @@ impl Engine {
             let st = self.power.read();
             self.panel.inputs.ac_ok = st.on_ac;
             self.panel.inputs.battery_low = st.has_battery && !st.on_ac && st.percent < 0.20;
+            for notice in crate::recovery::take_notices() {
+                self.recovery_notice = Some(notice.clone());
+                self.panel.log(EvKind::Trouble, &notice);
+                self.panel.report(ReportKind::Trouble, 300, 0, notice, 0);
+            }
         }
         // A sound output that reconnects within a few seconds (Windows does
         // that when a device wakes up or changes) isn't a bell trouble.
@@ -2436,6 +2472,16 @@ impl Engine {
         //    or Lab siren toggle) is turned ON from Home Assistant, sound RoomGuard's PC siren live!
         self.sync_ha_sirens(now);
         self.panel.tick(now, wall);
+        let face_check = if self.cfg.camera.enabled && self.cfg.camera.device != crate::vision::DEMO_DEVICE {
+            self.panel.face_check_entry(now)
+        } else {
+            None
+        };
+        if face_check != self.face_check_entry {
+            self.face_check_entry = face_check;
+            self.cam.send(CamCmd::EntryFaceCheck(face_check));
+        }
+        self.send_watchdog(now);
         self.publish_ha_status(now);
         // 2) RoomGuard -> HA: drive linked writable Home Assistant sirens/switches/lights automatically
         //    whenever RoomGuard's OWN panel bell/siren sounds (and turn them OFF on disarm/silence).
@@ -2634,6 +2680,8 @@ impl Engine {
             siren: self.cfg.sound.siren_model,
             hold: p.hold_progress(now),
             troubles: p.trouble_list(),
+            vista_trouble_details: p.vista_trouble_details(),
+            recovery_notice: self.recovery_notice.clone(),
             events: self.events_cache.1.clone(),
             chat: self.chat_cache.1.clone(),
             call: self.op.call_view(),

@@ -5,6 +5,7 @@
 
 pub mod demo;
 pub mod faces;
+pub mod face_check;
 pub mod frame;
 pub mod map;
 pub mod motion;
@@ -46,6 +47,7 @@ pub enum VisionEvent {
     Motion { zone: u8, open: bool },
     Camera { online: bool, covered: bool },
     Recognized { name: String },
+    FaceVerified { name: String, entry: Instant, at: Instant },
     Stranger,
     DoorOpen { zone: u8, open: bool },
     Snapshot { path: PathBuf, reason: String },
@@ -54,10 +56,10 @@ pub enum VisionEvent {
 pub enum CamCmd {
     Config(Box<CameraCfg>),
     Armed(bool),
+    EntryFaceCheck(Option<Instant>),
     Enroll(String),
     CancelEnroll,
     Forget(String),
-    LearnOwner,
     Snapshot(String),
     AlertSnapshot { reason: String, deadline: Instant },
     AlertClipsEnabled(bool),
@@ -186,6 +188,7 @@ pub struct CamShared {
     pub active_name: String,
     pub fps: f32,
     pub enroll: Option<EnrollView>,
+    pub face_prompt: Option<face_check::Prompt>,
     pub calib: Option<CalibView>,
     pub room_calibrated: bool,
     /// Timestamp (ms) when calibration completed in the current session (0 if not yet calibrated).
@@ -317,8 +320,8 @@ struct Worker {
     frame_no: u64,
     fps_t: Instant,
     fps_n: u32,
-    recent_face: Option<(Instant, Vec<u8>)>,
-    face_obs: VecDeque<(Instant, Option<usize>, f32, (f32, f32))>,
+    face_obs: VecDeque<(Instant, Option<usize>, f32)>,
+    face_check: Option<face_check::FaceCheck>,
     last_recognized: Option<Instant>,
     last_stranger: Option<Instant>,
     focus: Option<NRect>,
@@ -391,8 +394,8 @@ impl Worker {
             frame_no: 0,
             fps_t: now,
             fps_n: 0,
-            recent_face: None,
             face_obs: VecDeque::new(),
+            face_check: None,
             last_recognized: None,
             last_stranger: None,
             focus: None,
@@ -539,6 +542,10 @@ impl Worker {
                 let ptz_changed = c.ptz != self.cfg.ptz || c.lens != self.cfg.lens;
                 let old_cfg = self.cfg.clone();
                 self.cfg = c;
+                if reopen || ptz_changed || old_cfg.mirror != self.cfg.mirror || !self.cfg.face_disarm {
+                    self.face_check = None;
+                    self.set_face_prompt(None);
+                }
                 if reopen {
                     self.close();
                     self.retry_at = Instant::now();
@@ -556,7 +563,6 @@ impl Worker {
                         self.people_at = None;
                         self.calib = None;
                         self.enroll = None;
-                        self.recent_face = None;
                         self.sweep = None;
                         self.snap_queue.clear();
                         self.covered = false;
@@ -610,13 +616,26 @@ impl Worker {
             }
             CamCmd::Armed(a) => {
                 self.armed = a;
+                if a {
+                    self.enroll = None;
+                    if let Ok(mut shared) = self.shared.lock() {
+                        shared.enroll = None;
+                    }
+                }
                 if !a && self.alert_clips.is_empty() {
                     self.clip_buffer.clear();
                     self.entry_clip = None;
                 }
             }
+            CamCmd::EntryFaceCheck(entry) => {
+                self.face_check = entry.map(|at| face_check::FaceCheck::new(at, util::random_u64() & 1 != 0));
+                let prompt = self.face_check.as_ref().and_then(face_check::FaceCheck::prompt);
+                self.set_face_prompt(prompt);
+            }
             CamCmd::Enroll(name) => {
-                let err = if !self.cfg.enabled {
+                let err = if self.armed {
+                    Some("Disarm the panel before enrolling a face.")
+                } else if !self.cfg.enabled {
                     Some("Turn on the camera above before learning a face.")
                 } else if self.cfg.device == DEMO_DEVICE {
                     Some("Switch from the Demo camera to a real webcam to learn a face.")
@@ -666,26 +685,13 @@ impl Worker {
                     s.enroll = None;
                 }
             }
-            CamCmd::Forget(name) => {
+            CamCmd::Forget(name) if !self.armed => {
                 self.db.remove(&name);
                 self.db.save();
                 self.gallery = self.db.gallery();
                 self.publish_people();
             }
-            CamCmd::LearnOwner => {
-                let fresh = self
-                    .recent_face
-                    .as_ref()
-                    .filter(|(t, _)| t.elapsed().as_secs_f32() < 8.0)
-                    .map(|(_, d)| d.clone());
-                let owner = self.db.people.first().map(|p| p.name.clone());
-                if let (Some(d), Some(name)) = (fresh, owner) {
-                    self.db.add_sample(&name, &d);
-                    self.db.save();
-                    self.gallery = self.db.gallery();
-                    self.publish_people();
-                }
-            }
+            CamCmd::Forget(_) => {}
             CamCmd::Snapshot(reason) => self.snap_queue.push((reason, None)),
             CamCmd::AlertSnapshot { reason, deadline } => {
                 self.snap_queue.retain(|(_, until)| until.map_or(true, |until| until > Instant::now()));
@@ -1037,10 +1043,11 @@ impl Worker {
         // a person; raw pixel motion only decides how often and where to look.
         let demo = self.cfg.device == DEMO_DEVICE;
         let mut fresh: Option<Vec<pose::Person>> = None;
+        let mut face_frame = None;
         if demo {
             fresh = Some(demo::people(self.demo_t));
         } else {
-            let active = recent_motion || !self.tracker.tracks.is_empty() || enrolling || calibrating || following;
+            let active = recent_motion || !self.tracker.tracks.is_empty() || enrolling || calibrating || following || self.face_check.is_some();
             // About ten looks a second while anything is going on, about one
             // a second in a still, empty room. That keeps one CPU core from
             // being pinned while still catching anyone the moment they move.
@@ -1061,6 +1068,7 @@ impl Worker {
                     match pw.rx.try_recv() {
                         Ok(r) => {
                             self.pose_ms = r.ms;
+                            face_frame = r.face_frame.map(|frame| (r.captured_at, frame));
                             fresh = Some(r.people);
                         }
                         Err(TryRecvError::Empty) => break,
@@ -1070,7 +1078,7 @@ impl Worker {
                         }
                     }
                 }
-                if !dead && due && pw.submit(pose::PoseJob { img: Arc::new(frame::Rgb { w, h, data: rgb.data.clone() }), zooms }) {
+                if !dead && due && pw.submit(pose::PoseJob { img: Arc::new(frame::Rgb { w, h, data: rgb.data.clone() }), zooms, captured_at: now, verify_face: self.face_check.is_some() }) {
                     self.pose_sent_at = Some(now);
                 }
             }
@@ -1245,6 +1253,7 @@ impl Worker {
         }
         self.update_zones(&m, now, body_mode, det_thr);
         self.recognition(now);
+        self.check_entry_face(face_frame, now);
         self.enroll_step(now);
         self.drive_ptz(&rgb, &small, mh, now);
         self.auto_frame(&xf, now);
@@ -1599,22 +1608,28 @@ impl Worker {
         }
     }
 
-    fn detect_faces(&mut self, gray: &[u8], w: usize, h: usize, now: Instant, regions: Option<&[NRect]>) -> Vec<FaceView> {
-        let mut rects = match self.cascade.as_ref() {
-            Some(c) => {
-                // 320px pyramid with 1.22 scale step runs ~3.5x faster than 480px/1.15
-                // while keeping full frontal face detection reliability.
-                let dw = w.min(320).max(1);
-                let scale = w as f32 / dw as f32;
-                let dh = ((h as f32) / scale).max(1.0) as usize;
-                let det = if dw == w { gray.to_vec() } else { frame::resize_bilinear(gray, w, h, dw, dh) };
-                c.detect(&det, dw, dh, 24.0, 1.22, 3)
-                    .into_iter()
-                    .map(|r| faces::FaceRect { x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale, votes: r.votes })
-                    .collect::<Vec<_>>()
-            }
-            None => return Vec::new(),
+    fn face_rects(cascade: &faces::Cascade, gray: &[u8], w: usize, h: usize) -> Vec<faces::FaceRect> {
+        let dw = w.clamp(1, 320);
+        let scale = w as f32 / dw as f32;
+        let dh = ((h as f32) / scale).max(1.0) as usize;
+        let resized;
+        let image = if dw == w {
+            gray
+        } else {
+            resized = frame::resize_bilinear(gray, w, h, dw, dh);
+            &resized
         };
+        cascade.detect(image, dw, dh, 24.0, 1.22, 3)
+            .into_iter()
+            .map(|r| faces::FaceRect { x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale, votes: r.votes })
+            .collect()
+    }
+
+    fn detect_faces(&mut self, gray: &[u8], w: usize, h: usize, now: Instant, regions: Option<&[NRect]>) -> Vec<FaceView> {
+        let Some(cascade) = &self.cascade else {
+            return Vec::new();
+        };
+        let mut rects = Self::face_rects(cascade, gray, w, h);
         // Sort largest face first so enrollment always picks the primary person in front of the camera.
         rects.sort_by(|a, b| (b.w * b.h).partial_cmp(&(a.w * a.h)).unwrap_or(std::cmp::Ordering::Equal));
         let mut out = Vec::new();
@@ -1631,7 +1646,7 @@ impl Worker {
             if let Some(desc) = faces::describe(gray, w, h, full) {
                 match self.gallery.best(&desc, self.cfg.strictness) {
                     Some((pi, ratio)) => {
-                        self.face_obs.push_back((now, Some(pi), ratio, center));
+                        self.face_obs.push_back((now, Some(pi), ratio));
                         if ratio <= 1.0 {
                             label = self.gallery.people[pi].0.clone();
                             known = true;
@@ -1640,7 +1655,7 @@ impl Worker {
                         }
                     }
                     None => {
-                        self.face_obs.push_back((now, None, 9.0, center));
+                        self.face_obs.push_back((now, None, 9.0));
                         label = "Unknown".to_string();
                     }
                 }
@@ -1649,7 +1664,6 @@ impl Worker {
                         e.candidate = Some((desc.clone(), center, full.w / w as f32));
                     }
                 }
-                self.recent_face = Some((now, desc));
             }
             out.push(FaceView {
                 x: full.x / w as f32,
@@ -1670,24 +1684,73 @@ impl Worker {
         out
     }
 
-    fn face_is_live(&self, now: Instant) -> bool {
-        let pts: Vec<(f32, f32)> = self
-            .face_obs
-            .iter()
-            .filter(|o| now.saturating_duration_since(o.0).as_secs_f32() < 2.5)
-            .map(|o| o.3)
-            .collect();
-        if pts.len() < 2 {
-            return false;
+    fn set_face_prompt(&self, prompt: Option<face_check::Prompt>) {
+        if let Ok(mut shared) = self.shared.lock() {
+            if shared.face_prompt != prompt {
+                shared.face_prompt = prompt;
+                self.ctx.request_repaint();
+            }
         }
-        let (mut x0, mut y0, mut x1, mut y1) = (1.0f32, 1.0f32, 0.0f32, 0.0f32);
-        for p in &pts {
-            x0 = x0.min(p.0);
-            y0 = y0.min(p.1);
-            x1 = x1.max(p.0);
-            y1 = y1.max(p.1);
+    }
+
+    fn check_entry_face(&mut self, sample: Option<(Instant, Arc<frame::Rgb>)>, now: Instant) {
+        let Some(check) = self.face_check.as_mut() else {
+            return;
+        };
+        if self.pose.as_ref().map_or(true, |worker| worker.state() == pose::POSE_FAILED) || self.gallery.people.is_empty() {
+            self.face_check = None;
+            self.set_face_prompt(Some(face_check::Prompt::UseCode));
+            return;
         }
-        (x1 - x0).max(y1 - y0) > 0.009
+        let Some((at, img)) = sample.filter(|(at, _)| {
+            *at >= check.entry && now.saturating_duration_since(*at) <= Duration::from_millis(900)
+        }) else {
+            return;
+        };
+        let [person] = self.people.as_slice() else {
+            check.reset();
+            let prompt = check.prompt();
+            self.set_face_prompt(prompt);
+            return;
+        };
+        if self.covered {
+            check.reset();
+            return;
+        }
+        let Some(yaw) = face_check::yaw(person, img.w, img.h, self.cfg.mirror) else {
+            return;
+        };
+
+        // Match on the same image as the pose, so a recent match of another
+        // frame or another subject can't be combined with this head turn.
+        let identity = if check.needs_identity() {
+            self.cascade.as_ref().and_then(|cascade| {
+                let gray = img.gray();
+                let head = person.head_region();
+                let candidates = Self::face_rects(cascade, &gray, img.w, img.h);
+                let [face] = candidates.as_slice() else {
+                    return None;
+                };
+                let x = (face.x + face.w * 0.5) / img.w as f32;
+                let y = (face.y + face.h * 0.5) / img.h as f32;
+                if !head.contains(x, y) || face.w < 36.0 {
+                    return None;
+                }
+                let desc = faces::describe(&gray, img.w, img.h, face)?;
+                let (index, ratio) = self.gallery.best(&desc, 3)?;
+                (ratio <= 1.0).then(|| self.gallery.people[index].0.as_str())
+            })
+        } else {
+            None
+        };
+        let result = check.observe(at, yaw, identity);
+        let entry = check.entry;
+        let prompt = check.prompt();
+        self.set_face_prompt(prompt);
+        if let Some(name) = result {
+            self.face_check = None;
+            self.send_event(VisionEvent::FaceVerified { entry, name, at });
+        }
     }
 
     fn recognition(&mut self, now: Instant) {
@@ -1697,8 +1760,7 @@ impl Worker {
         }
         let matches = recent.iter().filter(|o| o.1 <= 1.0).count();
         let strangers = recent.iter().filter(|o| o.1 > 1.15).count();
-        let live = !self.cfg.liveness || self.face_is_live(now);
-        if matches >= 3 && live {
+        if matches >= 3 {
             let due = self.last_recognized.map_or(true, |t| now.saturating_duration_since(t).as_secs_f32() > 5.0);
             let person = recent.iter().find(|o| o.1 <= 1.0).and_then(|o| o.0);
             if let (true, Some(pi)) = (due, person) {

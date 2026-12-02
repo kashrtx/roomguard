@@ -178,7 +178,7 @@ impl SettingsView {
                             match self.tab {
                                 0 => self.general(ui, cfg, changed, view),
                                 1 => super::installer::ui(ui, cfg, changed, view, engine),
-                                2 => self.camera(ui, cfg, changed, cam),
+                                2 => self.camera(ui, cfg, changed, cam, view.armed),
                                 3 => self.sound(ui, cfg, changed, view, engine, audio),
                                 4 => self.monitoring(ui, cfg, changed, view, engine),
                                 5 => self.updates(ui, cfg, changed, updater),
@@ -410,7 +410,7 @@ impl SettingsView {
         }
     }
 
-    fn camera(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, cam: &CameraHandle) {
+    fn camera(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, cam: &CameraHandle, armed: bool) {
         let c = &mut cfg.camera;
         let (devices, people, enroll, preview) = cam
             .shared
@@ -509,16 +509,14 @@ impl SettingsView {
         }
 
         section(ui, "Faces");
-        if ui.checkbox(&mut c.faces, "Recognize faces").changed() {
+        if ui.add_enabled(!armed, egui::Checkbox::new(&mut c.faces, "Recognize faces")).changed() {
             *changed = true;
         }
-        ui.add_enabled_ui(c.faces, |ui| {
-            if ui.checkbox(&mut c.face_disarm, "Disarm when it recognizes you during the entry delay").changed() {
+        ui.add_enabled_ui(c.faces && !armed, |ui| {
+            if ui.checkbox(&mut c.face_disarm, "Allow face disarm with a head-turn check").changed() {
                 *changed = true;
             }
-            if ui.checkbox(&mut c.liveness, "Only accept a face that moves (blocks a photo held still)").changed() {
-                *changed = true;
-            }
+            ui.label(theme::muted("During entry delay, follow the head-turn prompt or enter your code."));
             ui.horizontal_wrapped(|ui| {
                 ui.label("Matching");
                 for (v, name) in [(1u8, "Relaxed"), (2, "Balanced"), (3, "Strict")] {
@@ -619,6 +617,11 @@ impl SettingsView {
     }
 
     fn sound(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &View, engine: &EngineHandle, audio: &AudioHandle) {
+        if view.model == Model::Vista20p {
+            section(ui, "Keypad trouble");
+            *changed |= ui.checkbox(&mut cfg.sound.vista_trouble_sound, "Play repeating trouble beeps").changed();
+            ui.label(theme::muted("Troubles still appear on the keypad and in history. Alarm sounds and entry warnings keep their own volume."));
+        }
         let s = &mut cfg.sound;
         section(ui, "Audio outputs");
         let devices = audio.devices();
