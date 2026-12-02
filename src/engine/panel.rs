@@ -33,6 +33,7 @@ pub mod tb {
     pub const FIRE_LOOP: u32 = 256;
     pub const HOME_SENSOR: u32 = 512;
     pub const HOME_PANEL: u32 = 1024;
+    pub const INPUT_DEVICE: u32 = 2048;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,6 +101,14 @@ pub struct AlarmRt {
     pub bell_until: Instant,
     pub started: Instant,
     pub report_id: u64,
+}
+
+impl AlarmRt {
+    fn survives_remote_disarm(&self) -> bool {
+        // The linked burglary panel's arming state cannot acknowledge an
+        // emergency that originated in RoomGuard.
+        !matches!(self.kind, AlarmKind::Burglary | AlarmKind::Tamper)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,8 +193,8 @@ impl HaExpect {
         match self {
             Self::Disarmed => matches!(state, Disarmed),
             Self::ArmingOrArmed => !matches!(state, Disarmed),
-            Self::Night => matches!(state, Night | Arming | Disarmed),
-            Self::Away => matches!(state, Away | AwayMax | Arming | Disarmed),
+            Self::Night => matches!(state, Night | Arming),
+            Self::Away => matches!(state, Away | AwayMax | Arming),
         }
     }
 }
@@ -230,6 +239,7 @@ pub struct Inputs {
     pub cam_enabled: bool,
     pub cam_online: bool,
     pub cam_covered: bool,
+    pub input_device_lost: bool,
 }
 
 impl Default for Inputs {
@@ -244,6 +254,7 @@ impl Default for Inputs {
             cam_enabled: true,
             cam_online: true,
             cam_covered: false,
+            input_device_lost: false,
         }
     }
 }
@@ -1203,7 +1214,8 @@ impl Panel {
         // so RoomGuard never stays Armed when HA is Disarmed (or vice versa).
         let already_synced = previous == Some(state)
             && match state {
-                Disarmed => self.armed.is_none() && self.exit.is_none() && self.entry.is_none() && self.live_alarms(now).next().is_none(),
+                Disarmed => self.armed.is_none() && self.exit.is_none() && self.entry.is_none()
+                    && self.alarms.iter().all(|a| a.survives_remote_disarm()),
                 Stay => self.armed.is_some_and(|a| a.mode == ArmMode::Stay && !a.no_entry) && !self.vista_night && self.exit.is_none(),
                 StayInstant => self.armed.is_some_and(|a| a.mode == ArmMode::Stay && a.no_entry) && !self.vista_night && self.exit.is_none(),
                 Night => {
@@ -1359,7 +1371,9 @@ impl Panel {
             Disarmed => {
                 self.ha_physical_fire = false;
                 self.ha_physical_alarm_zones.clear();
-                if self.armed.is_some() || self.exit.is_some() || self.entry.is_some() || !self.alarms.is_empty() {
+                if self.armed.is_some() || self.exit.is_some() || self.entry.is_some()
+                    || self.alarms.iter().any(|a| !a.survives_remote_disarm())
+                {
                     self.disarm_internal(None, now);
                     if self.model == Model::Vista20p && live {
                         self.vista_speak_if_on(vec!["disarmed".into()]);
@@ -1898,9 +1912,9 @@ impl Panel {
             if !self.violated(z) || zr.bypassed {
                 continue;
             }
-            // A supervisory zone fault alone (e.g. brief camera disconnect) reports
-            // as a trouble rather than firing an exit-fault or burglary alarm.
-            if zr.fault && !zr.open && !zr.tamper {
+            // A lost zone may still have an open reading from before the
+            // disconnect. Only a fresh sensor can initiate an exit fault.
+            if zr.fault {
                 continue;
             }
             // When mirroring zones from a linked real panel, the real panel handles
@@ -1952,11 +1966,14 @@ impl Panel {
 
     fn disarm_internal(&mut self, user: Option<u8>, now: Instant) {
         let was_on = self.is_on();
-        let had_alarm = self.zones.iter().any(|z| z.alarm) || self.alarms.iter().any(|a| a.kind != AlarmKind::Duress);
+        let local_disarm = user.is_some();
+        let had_alarm = self.alarms.iter().any(|a| {
+            a.kind != AlarmKind::Duress && (local_disarm || !a.survives_remote_disarm())
+        }) || (local_disarm && self.zones.iter().any(|z| z.alarm));
         self.exit = None;
         self.armed = None;
         self.entry = None;
-        self.alarms.clear();
+        self.alarms.retain(|a| !local_disarm && a.survives_remote_disarm());
         self.cross_zone_pending = None;
         self.ha_physical_fire = false;
         self.ha_physical_alarm_zones.clear();
@@ -2002,16 +2019,15 @@ impl Panel {
             }
             self.log(EvKind::Disarm, format!("Disarmed by {}", self.who(user)));
             self.report(ReportKind::Opening, 401, user as u16, format!("Opening by {}", self.who(user)), 0);
-            if self.panel_link == PanelLink::TwoWay {
-                self.physical_state = Some(AlarmState::Disarmed);
-                self.ha_outbound_until = Some(now + Duration::from_millis(3500));
-                self.ha_expect = Some(HaExpect::Disarmed);
-                self.out.push(Out::HaPanelCmd(HaPanelCmd::Disarm { code: self.last_entered_code.take() }));
-            }
+            self.request_ha_disarm(now);
         } else {
             self.log(EvKind::Disarm, "Physical panel disarmed");
         }
-        self.out.push(Out::Disarmed { after_alarm: had_alarm });
+        // Disarmed also cancels pending notifications and stops HA siren
+        // outputs. Leave those active for an unacknowledged local emergency.
+        if local_disarm || self.alarms.iter().all(|a| a.silenced) {
+            self.out.push(Out::Disarmed { after_alarm: had_alarm });
+        }
         self.out.push(Out::Armed(false));
         self.out.push(Out::Save);
         self.dirty = true;
@@ -2092,7 +2108,11 @@ impl Panel {
         if kind != AlarmKind::Duress {
             self.memory_flag = true;
             self.out.push(Out::Snapshot(kind.label().to_lowercase()));
-            if self.panel_link == PanelLink::TwoWay && self.physical_state != Some(AlarmState::Triggered) {
+            if self.panel_link == PanelLink::TwoWay
+                && audible
+                && !self.mute_alarm_kind(kind)
+                && self.physical_state != Some(AlarmState::Triggered)
+            {
                 self.out.push(Out::HaPanelCmd(HaPanelCmd::Trigger));
             }
         }
@@ -2122,8 +2142,18 @@ impl Panel {
         self.dirty = true;
     }
 
+    fn request_ha_disarm(&mut self, now: Instant) {
+        if self.panel_link == PanelLink::TwoWay {
+            self.physical_state = Some(AlarmState::Disarmed);
+            self.ha_outbound_until = Some(now + Duration::from_millis(3500));
+            self.ha_expect = Some(HaExpect::Disarmed);
+            self.out.push(Out::HaPanelCmd(HaPanelCmd::Disarm { code: self.last_entered_code.take() }));
+        }
+    }
+
     /// Entering a code while a 24 hour alarm sounds on a disarmed system.
-    pub fn silence(&mut self, user: u8) {
+    pub fn silence(&mut self, user: u8, now: Instant) {
+        let may_have_triggered_ha = self.alarms.iter().any(|a| !a.silenced && a.audible && !self.mute_alarm_kind(a.kind));
         for a in self.alarms.iter_mut() {
             a.silenced = true;
         }
@@ -2131,6 +2161,9 @@ impl Panel {
             self.beeps(3);
         }
         self.log(EvKind::Disarm, format!("Alarm silenced by {}", self.who(user)));
+        if may_have_triggered_ha {
+            self.request_ha_disarm(now);
+        }
         self.out.push(Out::Disarmed { after_alarm: true });
         self.dirty = true;
     }
@@ -2565,7 +2598,9 @@ impl Panel {
                 self.out.push(Out::LearnFace);
             }
         } else if self.alarms.iter().any(|a| !a.silenced) {
-            self.silence(user);
+            self.last_entered_code = Some(code.to_string());
+            self.silence(user, now);
+            self.last_entered_code = None;
         } else {
             self.last_entered_code = Some(code.to_string());
             let armed = self.arm(ArmHow::Code, user, now);
@@ -3174,10 +3209,12 @@ impl Panel {
         }
         let after = self.violated(z);
         self.dirty = true;
-        if open != was_open {
+        if !fault && open != was_open {
             self.chime_check(z, open);
         }
-        if (after && !before) || (open && !was_open && !was_tamper) || (tamper && !was_tamper) {
+        // A lost sensor is a supervisory trouble. Only changes from an
+        // available sensor can create a new alarm or start an entry delay.
+        if !fault && ((open && !was_open && !was_tamper) || (tamper && !was_tamper)) {
             self.zone_tripped(z, now);
         }
         if !after && before {
@@ -3569,6 +3606,26 @@ impl Panel {
         // keys 1..=5, and holding [0] for 2 seconds triggers Quick Exit (or Quick Arm).
         if self.model == Model::Pc1832 && matches!(key, Key::Digit(0..=5)) && matches!(self.kp, KpMode::Normal) && self.buf.len() == 1 {
             self.held = Some(HeldKey { key, since: now, fired: false });
+        }
+    }
+
+    pub fn keyboard_emergency(&mut self, key: Key, held_for: Option<Duration>, now: Instant) {
+        if self.following_panel || !key.is_emergency() {
+            return;
+        }
+        match held_for {
+            None if self.needs_hold(key) => {
+                self.last_key_at = now;
+                self.key_beep();
+                self.dirty = true;
+            }
+            None => self.key(key, true, now),
+            Some(elapsed) if self.needs_hold(key) && elapsed.as_millis() >= self.model.hold_ms() => {
+                self.pc1832_blank_wake = false;
+                self.hold_complete(key, now);
+                self.dirty = true;
+            }
+            Some(_) => {}
         }
     }
 
@@ -4017,6 +4074,9 @@ impl Panel {
         if self.home_sensor_unavailable {
             t |= tb::HOME_SENSOR;
         }
+        if i.input_device_lost {
+            t |= tb::INPUT_DEVICE;
+        }
         // Same supervision window as the sensors: a Home Assistant restart
         // isn't a trouble, an outage that outlasts it is.
         if self.physical_unavailable_since.is_some_and(|since| now.saturating_duration_since(since) >= crate::home_assistant::SUPERVISION_GRACE) {
@@ -4037,7 +4097,7 @@ impl Panel {
         for (bit, name) in trouble_names(self.model) {
             if new & bit != 0 {
                 self.log(EvKind::Trouble, format!("Trouble: {}", name));
-                if bit != tb::AC {
+                if !matches!(bit, tb::AC | tb::INPUT_DEVICE) {
                     self.report(ReportKind::Trouble, trouble_cid(bit), 0, name.to_string(), 0);
                 }
             }
@@ -4068,6 +4128,9 @@ impl Panel {
             self.trouble_ack &= !(new & !tb::AC);
             self.trouble_ack |= new & tb::AC;
         }
+        // A computer peripheral is a local UI trouble, never a bell or
+        // repeating keypad sound. Real sensor faults keep their normal sound.
+        self.trouble_ack |= new & tb::INPUT_DEVICE;
         self.trouble_ack &= t;
         self.troubles = t;
         self.trouble_mem |= t;
@@ -4638,6 +4701,7 @@ pub fn trouble_names(model: Model) -> Vec<(u32, &'static str)> {
             (tb::ZONE_TAMPER, "Camera view blocked"),
             (tb::HOME_SENSOR, "Home Assistant sensor unavailable"),
             (tb::HOME_PANEL, "Physical panel link unavailable"),
+            (tb::INPUT_DEVICE, "Keyboard or mouse disconnected"),
         ],
         Model::Pc1832 | Model::Vista20p => vec![
             (tb::LOW_BATT, "Low battery"),
@@ -4649,6 +4713,7 @@ pub fn trouble_names(model: Model) -> Vec<(u32, &'static str)> {
             (tb::ZONE_TAMPER, "Zone tamper"),
             (tb::HOME_SENSOR, "Home Assistant sensor unavailable"),
             (tb::HOME_PANEL, "Physical panel link unavailable"),
+            (tb::INPUT_DEVICE, "Keyboard or mouse disconnected"),
             (tb::CLOCK, "Loss of time"),
         ],
     }

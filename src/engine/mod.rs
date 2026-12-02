@@ -31,7 +31,7 @@ use types::*;
 use crate::home_assistant as ha;
 
 /// Trouble names Home Assistant sees in RoomGuard's status.
-const TROUBLE_NAMES: [(u32, &str); 11] = [
+const TROUBLE_NAMES: [(u32, &str); 12] = [
     (panel::tb::LOW_BATT, "Low battery"),
     (panel::tb::AC, "AC power"),
     (panel::tb::BELL, "Siren"),
@@ -43,6 +43,7 @@ const TROUBLE_NAMES: [(u32, &str); 11] = [
     (panel::tb::FIRE_LOOP, "Fire zone"),
     (panel::tb::HOME_SENSOR, "Home Assistant sensor"),
     (panel::tb::HOME_PANEL, "Home Assistant panel"),
+    (panel::tb::INPUT_DEVICE, "Keyboard or mouse disconnected"),
 ];
 
 pub enum OpInput {
@@ -75,6 +76,8 @@ pub enum PanelEdit {
 
 pub enum EngineMsg {
     Key { key: Key, down: bool },
+    KeyboardEmergency { model: Model, key: Key, held_for: Option<Duration> },
+    InputDeviceLost(bool),
     SimZone { zone: u8, open: bool },
     Vision(VisionEvent),
     Config(Box<AppConfig>),
@@ -659,6 +662,14 @@ impl Engine {
     fn handle(&mut self, msg: EngineMsg) -> bool {
         let now = Instant::now();
         match msg {
+            EngineMsg::KeyboardEmergency { model, key, held_for } => {
+                if self.panel.model == model {
+                    self.panel.keyboard_emergency(key, held_for, now);
+                }
+            }
+            EngineMsg::InputDeviceLost(lost) => {
+                self.panel.inputs.input_device_lost = lost;
+            }
             EngineMsg::Key { key, down } => {
                 self.panel.key(key, down, now);
                 // Show the keypad's reaction right away, in step with its beep.
@@ -1424,15 +1435,17 @@ impl Engine {
                 let mut remote_alarms: Vec<u8> = Vec::new();
                 let mut has_bypass_source = false;
                 if let Some(zs_id) = &comp.zone_status {
-                    if let Some(ent) = self.home.entities.get(zs_id) {
+                    if let Some(ent) = self.home.entities.get(zs_id).filter(|e| e.state_available()) {
                         let snap = ha::parse_zone_status(&ent.state, max_z, false);
                         has_bypass_source = true;
                         remote_bypasses.extend(snap.bypassed);
                         remote_alarms.extend(snap.alarmed);
+                    } else {
+                        remote_alarms.clone_from(&self.panel.ha_physical_alarm_zones);
                     }
                 }
                 if let Some(lab_id) = &comp.lab_bypasses {
-                    if let Some(ent) = self.home.entities.get(lab_id) {
+                    if let Some(ent) = self.home.entities.get(lab_id).filter(|e| e.state_available()) {
                         let snap = ha::parse_zone_status(&ent.state, max_z, true);
                         has_bypass_source = true;
                         for z in snap.bypassed {
@@ -1476,7 +1489,8 @@ impl Engine {
                     .fire_flag
                     .as_deref()
                     .and_then(|fid| self.home.entities.get(fid))
-                    .is_some_and(|e| e.state.eq_ignore_ascii_case("on"));
+                    .filter(|e| e.state_available())
+                    .map_or(self.panel.ha_physical_fire, |e| e.state.eq_ignore_ascii_case("on"));
                 instant_active = comp
                     .instant_flag
                     .as_deref()
@@ -1642,9 +1656,12 @@ impl Engine {
             } else {
                 self.panel.home_zone[i] = false;
                 let active = self.cam_motion[i] || self.cam_contact_open[i];
-                match self.panel.model {
-                    Model::Pc1832 | Model::Vista20p => (active, self.cam_covered, !self.cam_online),
-                    Model::Pc1550 => (active || self.cam_covered || !self.cam_online, false, false),
+                if !self.cam_online {
+                    (self.panel.zones[i].open, false, true)
+                } else if self.panel.model == Model::Pc1550 {
+                    (active || self.cam_covered, false, false)
+                } else {
+                    (active, self.cam_covered, false)
                 }
             };
         }
@@ -1730,6 +1747,8 @@ impl Engine {
             if !online {
                 self.cam_motion = [false; 8];
                 self.cam_contact_open = [false; 8];
+                self.cam_covered = false;
+                self.panel.inputs.cam_covered = false;
             }
             self.sync_zones(now);
         }

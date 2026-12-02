@@ -562,10 +562,10 @@ impl RoomGuardApp {
         p.line_segment([base.left_top(), base.right_top()], Stroke::new(1.0f32, paint::dim(Color32::from_rgb(0xAA, 0xA4, 0x99), l)));
 
         let banner = if keypad_only { 0.0 } else { self.update_banner(ui.ctx(), rect) };
-        let bottom_margin = if keypad_only { 22.0 } else { 68.0 };
+        let bottom_margin = if keypad_only { 15.0 } else { 56.0 };
         let area = Rect::from_min_max(
-            Pos2::new(rect.left() + 14.0, rect.top() + banner + 10.0),
-            Pos2::new(rect.right() - 14.0, rect.bottom() - bottom_margin),
+            Pos2::new(rect.left() + 5.0, rect.top() + banner + 5.0),
+            Pos2::new(rect.right() - 5.0, rect.bottom() - bottom_margin),
         );
         let toggled = match view.model {
             Model::Pc1550 => keypads::classic::draw(ui, area, view, &mut self.input, &self.engine, &self.audio, l, t),
@@ -598,9 +598,9 @@ impl RoomGuardApp {
             Model::Vista20p => "VistaGuard Voice LCD Keypad  \u{00b7}  Vista 20P compatible  \u{00b7}  Click cover to flip open/closed",
         };
         let keys_hint = match view.model {
-            Model::Pc1550 => "Keyboard: 0-9, *, #  \u{00b7}  Hold F, A or P for emergency keys",
-            Model::Pc1832 => "Keyboard: 0-9, *, #  \u{00b7}  Arrows scroll  \u{00b7}  F1-F5 function keys  \u{00b7}  Hold F, A, P",
-            Model::Vista20p => "Commands: [Code]+1 OFF, +2 AWAY, +3 STAY, +9 CHIME  \u{00b7}  # + * speaks status  \u{00b7}  Hold F, P, A",
+            Model::Pc1550 => "Keyboard: 0-9, *, #  \u{00b7}  Hold and release F, A or P for emergency keys",
+            Model::Pc1832 => "Keyboard: 0-9, *, #  \u{00b7}  Arrows scroll  \u{00b7}  F1-F5 function keys  \u{00b7}  Hold and release F, A or P",
+            Model::Vista20p => "Commands: [Code]+1 OFF, +2 AWAY, +3 STAY, +9 CHIME  \u{00b7}  # + * speaks status  \u{00b7}  Hold and release F, P or A",
         };
         // While a menu or delay is running, say what the keypad is waiting for.
         let hint: &str = if view.hint.is_empty() { keys_hint } else { view.hint.as_str() };
@@ -907,6 +907,7 @@ impl RoomGuardApp {
                 }
             });
         }
+        self.input.supervise(ctx, &self.engine, view.model, modal);
         if !modal && self.input.keyboard(ctx, &self.engine, &self.audio, view.model) {
             // Auto-open the keypad cover when the user types on their physical keyboard.
             match view.model {

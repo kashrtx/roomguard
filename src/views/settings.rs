@@ -894,8 +894,13 @@ impl SettingsView {
         if let Some(build) = crate::update::experimental_build() {
             version.push_str(&format!(" · Experimental {build}"));
         }
-        let version_row = ui.add_enabled(!view.armed, egui::Button::new(version).frame(false))
-            .on_disabled_hover_text("Disarm before opening Installer");
+        let version_row = ui.add_enabled(
+            !view.armed,
+            egui::Button::new(version).min_size(egui::vec2(148.0, 30.0)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Tap five times to open Installer")
+        .on_disabled_hover_text("Disarm before opening Installer");
         if version_row.clicked() && self.installer.requested.is_none() && self.installer.unlocked.is_none() {
             self.installer.taps += 1;
             if self.installer.taps == 5 {
@@ -903,6 +908,12 @@ impl SettingsView {
                 self.installer.focus = true;
             }
         }
+        let progress = if self.installer.taps == 0 {
+            "Tap five times to open Installer".into()
+        } else {
+            format!("Installer unlock  {}/5", self.installer.taps)
+        };
+        ui.label(theme::muted(progress));
         if self.installer.requested == Some(view.model) {
             ui.group(|ui| {
                 ui.label(theme::heading("Unlock Installer"));

@@ -2,7 +2,7 @@
 
 Each panel saves its programming separately. The tables list the supported keypad commands, installer sections, and data fields.
 
-Open **Settings → Panel** for delays, chime, quick arm, zones, and keypad levels. To open the raw programming table, disarm the panel, open **Settings → About**, tap the version number five times, and enter the active panel’s master code. The **Installer** tab includes raw fields, access codes, and the programming reset. It locks again when you close Settings, switch panels, or arm.
+Open **Settings → Panel** for delays, chime, quick arm, zones, and keypad levels. To open the raw programming table, disarm the panel, open **Settings → About**, tap the version button until it reaches five, and enter the active panel’s master code. The **Installer** tab includes raw fields, access codes, and the programming reset. It locks again when you close Settings, switch panels, or arm.
 
 Default codes: master code `1234` until you set your own during setup. Installer code `1500` on **RmG Classic (`PC1550`)**, `5555` on **GuardSeries (`PC1832`)**, and `4112` on **VistaGuard 20P (`VISTA-20P`)**.
 
@@ -53,6 +53,8 @@ On the GuardSeries LCD keypad, hold **Stay**, **Away**, **Chime**, **Reset** or 
 | Telephone line | Phone alerts on and the internet is down | | 3 |
 | Zone fault | The webcam stops sending pictures | that zone's light flashes | 5 |
 | Zone tamper | The webcam is covered | that zone's light flashes | 6 |
+
+On Windows, a disconnected keyboard or mouse comes up as a silent RoomGuard trouble. The PC1550 lights **Trouble**, the PC1832 shows **PC Input Lost** under **Service Req’d** in `*2`, and the voice keypad displays **CHECK PC INPUT**. The trouble clears when the input devices return.
 
 The real PC1550 only has the six troubles on its zone lights, so RoomGuard shows camera troubles by flashing the light of the zone that camera feeds. That way the six steady lights keep their real meanings.
 

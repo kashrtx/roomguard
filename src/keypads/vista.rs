@@ -19,9 +19,6 @@ use crate::lcd_font;
 use crate::paint::{self, alpha, dim, mix};
 use crate::theme;
 
-/// Design space accommodating the wide 6160V body + bottom-hinged open flip cover.
-pub const SIZE: Vec2 = Vec2::new(440.0, 428.0);
-
 const BX: f32 = 16.0;
 const BY: f32 = 12.0;
 const BW: f32 = 408.0;
@@ -44,11 +41,16 @@ pub fn draw(
     lights: f32,
     t: f64,
 ) -> bool {
-    let xf = Xf::fit(area, SIZE, 8.0);
+    let open = input.door_anim_6160.clamp(0.0, 1.0);
+    let door_projection = (-(open * std::f32::consts::PI).cos()).max(0.0) * COVER_H;
+    let bounds = Rect::from_min_max(
+        Pos2::new(BX, BY),
+        Pos2::new(BX + BW, HINGE_Y + door_projection),
+    );
+    let xf = Xf::fit(area, bounds, 14.0);
     let p = ui.painter().clone();
     let l = lights;
     let bl = view.backlight;
-    let open = input.door_anim_6160;
     let mut toggled = false;
 
     // 1. Multi-layer wall drop shadow behind the wide rectangular ABS body

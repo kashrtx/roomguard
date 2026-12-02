@@ -375,7 +375,7 @@ impl Panel {
     fn trouble_items(&self) -> Vec<(u8, &'static str)> {
         let t = self.troubles;
         let mut v = Vec::new();
-        if t & (tb::LOW_BATT | tb::BELL) != 0 {
+        if t & (tb::LOW_BATT | tb::BELL | tb::INPUT_DEVICE) != 0 {
             v.push((1, "Service Req'd"));
         }
         if t & tb::AC != 0 {
@@ -406,6 +406,9 @@ impl Panel {
         }
         if self.troubles & tb::BELL != 0 {
             v.push((2, "Bell Circuit"));
+        }
+        if self.troubles & tb::INPUT_DEVICE != 0 {
+            v.push((5, "PC Input Lost"));
         }
         v
     }
@@ -442,7 +445,7 @@ impl Panel {
                 self.key_beep();
                 KpMode::Troubles { idx: 0, sub: current, mem: false }
             }
-            Key::Digit(1) if sub == 0 && self.troubles & (tb::LOW_BATT | tb::BELL) != 0 => {
+            Key::Digit(1) if sub == 0 && self.troubles & (tb::LOW_BATT | tb::BELL | tb::INPUT_DEVICE) != 0 => {
                 self.key_beep();
                 KpMode::Troubles { idx: 0, sub: 1, mem: false }
             }

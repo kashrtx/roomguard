@@ -5,7 +5,8 @@ pub mod classic;
 pub mod lcd;
 pub mod vista;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
 
@@ -21,11 +22,11 @@ pub struct Xf {
 }
 
 impl Xf {
-    pub fn fit(area: Rect, size: Vec2, margin: f32) -> Xf {
-        let s = ((area.width() - margin * 2.0) / size.x)
-            .min((area.height() - margin * 2.0) / size.y)
-            .clamp(0.3, 3.0);
-        Xf { origin: area.center() - size * s * 0.5, scale: s }
+    pub fn fit(area: Rect, bounds: Rect, margin: f32) -> Xf {
+        let s = ((area.width() - margin * 2.0) / bounds.width())
+            .min((area.height() - margin * 2.0) / bounds.height())
+            .clamp(0.05, 4.5);
+        Xf { origin: area.center() - bounds.center().to_vec2() * s, scale: s }
     }
     pub fn p(&self, x: f32, y: f32) -> Pos2 {
         self.origin + Vec2::new(x, y) * self.scale
@@ -69,7 +70,12 @@ fn surrender_text_focus(ui: &egui::Ui) {
 /// Mouse, keyboard, and flip-cover animation state for the keypads.
 pub struct KeyInput {
     down: HashSet<Key>,
-    kb_down: HashSet<Key>,
+    kb_down: HashMap<Key, f64>,
+    input_baseline: [u32; 2],
+    input_lost: bool,
+    input_poll_at: f64,
+    last_model: Option<Model>,
+    wait_for_pointer_release: bool,
     flash: Vec<(Key, f64)>,
     /// 0.0 = closed (right, over keys), 1.0 = open (swung left).
     pub door_anim_1550: f32,
@@ -86,7 +92,12 @@ impl Default for KeyInput {
     fn default() -> Self {
         KeyInput {
             down: HashSet::new(),
-            kb_down: HashSet::new(),
+            kb_down: HashMap::new(),
+            input_baseline: [0, 0],
+            input_lost: false,
+            input_poll_at: -1.0,
+            last_model: None,
+            wait_for_pointer_release: false,
             flash: Vec::new(),
             door_anim_1550: 1.0,
             door_anim_5500: 1.0,
@@ -136,7 +147,7 @@ impl KeyInput {
         let resp = ui
             .interact(rect, id, egui::Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let down = resp.is_pointer_button_down_on();
+        let down = !self.wait_for_pointer_release && resp.is_pointer_button_down_on();
         // The pointer reaching a key wakes the sound output before the click,
         // so even the first press after a quiet spell beeps.
         let t_now = ui.input(|i| i.time);
@@ -147,7 +158,7 @@ impl KeyInput {
         // A quick tap, or the click that also focuses the window, can deliver
         // press and release in the same frame. Then `clicked()` is true but
         // the button is never seen held, so handle that case explicitly.
-        let tapped = resp.clicked();
+        let tapped = !self.wait_for_pointer_release && resp.clicked();
         let was = self.down.contains(&key);
         let now = ui.input(|i| i.time);
         if down && !was {
@@ -169,13 +180,49 @@ impl KeyInput {
             ui.ctx().request_repaint();
         }
         self.flash.retain(|(_, t)| now - *t < 0.12);
-        down || self.kb_down.contains(&key) || self.flash.iter().any(|(k, _)| *k == key)
+        down || self.kb_down.contains_key(&key) || self.flash.iter().any(|(k, _)| *k == key)
+    }
+
+    pub fn supervise(&mut self, ctx: &egui::Context, engine: &EngineHandle, model: Model, modal: bool) {
+        let (now, focused, pointer_down) = ctx.input(|i| (i.time, i.focused, i.pointer.any_down()));
+        if !pointer_down {
+            self.wait_for_pointer_release = false;
+        }
+        let mut lost = self.input_lost;
+        if now >= self.input_poll_at {
+            self.input_poll_at = now + 0.25;
+            if let Some(devices) = crate::util::input_devices() {
+                lost = devices.iter().zip(self.input_baseline).any(|(&count, previous)| count < previous);
+                for (previous, count) in self.input_baseline.iter_mut().zip(devices) {
+                    *previous = (*previous).max(count);
+                }
+            }
+            #[cfg(windows)]
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        let model_changed = self.last_model != Some(model);
+        if lost != self.input_lost || model_changed {
+            engine.send(EngineMsg::InputDeviceLost(lost));
+        }
+        if model_changed || !focused || modal || (lost && !self.input_lost) {
+            for key in self.down.drain() {
+                engine.send(EngineMsg::Key { key, down: false });
+            }
+            for (key, _) in self.kb_down.drain() {
+                if !key.is_emergency() {
+                    engine.send(EngineMsg::Key { key, down: false });
+                }
+            }
+            self.wait_for_pointer_release = pointer_down;
+        }
+        self.input_lost = lost;
+        self.last_model = Some(model);
     }
 
     /// Typing on the computer keyboard presses keypad keys, as long as no
     /// text box has focus. Returns true if any keypad key was pressed.
     pub fn keyboard(&mut self, ctx: &egui::Context, engine: &EngineHandle, audio: &AudioHandle, model: Model) -> bool {
-        if ctx.memory(|m| m.focused().is_some()) {
+        if !ctx.input(|i| i.focused) || ctx.memory(|m| m.focused().is_some()) {
             return false;
         }
         let mut any = false;
@@ -191,6 +238,7 @@ impl KeyInput {
                             _ => None,
                         };
                         if let Some(k) = k {
+                            self.kb_down.retain(|key, _| !key.is_emergency());
                             engine.send(EngineMsg::Key { key: k, down: true });
                             engine.send(EngineMsg::Key { key: k, down: false });
                             self.flash.push((k, now));
@@ -219,12 +267,24 @@ impl KeyInput {
                     };
                     if let Some(k) = k {
                         if pressed {
-                            self.kb_down.insert(k);
+                            self.kb_down.retain(|key, _| !key.is_emergency());
+                            self.kb_down.insert(k, now);
                             any = true;
-                        } else {
-                            self.kb_down.remove(&k);
+                            if k.is_emergency() {
+                                engine.send(EngineMsg::KeyboardEmergency { model, key: k, held_for: None });
+                            } else {
+                                engine.send(EngineMsg::Key { key: k, down: true });
+                            }
+                        } else if let Some(started) = self.kb_down.remove(&k) {
+                            if k.is_emergency() {
+                                // Without a release, a lost keyboard cannot
+                                // leave an emergency shortcut held forever.
+                                let held_for = Some(Duration::from_secs_f64((now - started).max(0.0)));
+                                engine.send(EngineMsg::KeyboardEmergency { model, key: k, held_for });
+                            } else {
+                                engine.send(EngineMsg::Key { key: k, down: false });
+                            }
                         }
-                        engine.send(EngineMsg::Key { key: k, down: pressed });
                     }
                 }
                 _ => {}

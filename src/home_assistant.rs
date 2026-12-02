@@ -331,6 +331,11 @@ struct Attributes {
 }
 
 impl Entity {
+    pub fn state_available(&self) -> bool {
+        let state = self.state.trim();
+        !state.eq_ignore_ascii_case("unknown") && !state.eq_ignore_ascii_case("unavailable")
+    }
+
     pub fn name(&self) -> &str {
         self.attributes.friendly_name.as_deref().unwrap_or(&self.entity_id)
     }

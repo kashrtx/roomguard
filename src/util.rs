@@ -40,6 +40,51 @@ pub fn set_thread_priority(level: i32) {
 #[cfg(not(windows))]
 pub fn set_thread_priority(_level: i32) {}
 
+/// Counts the connected raw-input mice and keyboards on the local Windows
+/// session. A failed query or enumeration race leaves supervision unchanged.
+#[cfg(windows)]
+pub fn input_devices() -> Option<[u32; 2]> {
+    #[repr(C)]
+    struct RawDevice {
+        handle: isize,
+        kind: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetRawInputDeviceList(devices: *mut RawDevice, count: *mut u32, size: u32) -> u32;
+    }
+    let mut count = 0;
+    let size = std::mem::size_of::<RawDevice>() as u32;
+    // SAFETY: A null buffer queries the required count. The second call is
+    // given a buffer with exactly that many entries and the native stride.
+    unsafe {
+        if GetRawInputDeviceList(std::ptr::null_mut(), &mut count, size) != 0 {
+            return None;
+        }
+        if count == 0 {
+            return Some([0, 0]);
+        }
+        let mut devices = Vec::with_capacity(count as usize);
+        let written = GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, size);
+        if written as usize > devices.capacity() {
+            return None;
+        }
+        devices.set_len(written as usize);
+        let mut counts = [0, 0];
+        for device in devices {
+            if let Some(count) = counts.get_mut(device.kind as usize) {
+                *count += 1;
+            }
+        }
+        Some(counts)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn input_devices() -> Option<[u32; 2]> {
+    None
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

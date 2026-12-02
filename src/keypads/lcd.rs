@@ -17,9 +17,6 @@ use crate::lcd_font;
 use crate::paint::{self, alpha, dim, mix};
 use crate::theme;
 
-/// Design space accommodating the keypad body + bottom-hinged open flip cover.
-pub const SIZE: Vec2 = Vec2::new(420.0, 412.0);
-
 const BX: f32 = 16.0;
 const BY: f32 = 10.0;
 const BW: f32 = 388.0;
@@ -122,10 +119,12 @@ pub fn draw(
 ) -> bool {
     let anim = input.door_anim_5500.clamp(0.0, 1.0);
     let ease = anim * anim * (3.0 - 2.0 * anim);
-    let mut xf = Xf::fit(area, SIZE, 16.0);
-    // When cover is closed (up), gently center the body vertically on the wall.
-    let closed_shift_y = (1.0 - ease) * 58.0;
-    xf.origin.y += xf.s(closed_shift_y);
+    let door_projection = (-(ease * PI).cos()).max(0.0) * COVER_H;
+    let bounds = Rect::from_min_max(
+        Pos2::new(BX, BY),
+        Pos2::new(BX + BW, (HINGE_Y + door_projection).max(BY + BH)),
+    );
+    let xf = Xf::fit(area, bounds, 14.0);
 
     let p = ui.painter().clone();
     let l = lights;

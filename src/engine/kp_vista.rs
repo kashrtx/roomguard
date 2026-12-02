@@ -516,17 +516,16 @@ impl Panel {
                 // Fire and CO alarms are silenced by OFF alone: "the security code
                 // is not needed to silence fire alarms". The digit still counts
                 // toward a code typed after it.
-                if d == 1 && self.buf.is_empty() && self.alarms.iter().any(|a| !a.silenced && a.kind.pulsed()) {
-                    let mem = self.alarms.iter().find(|a| a.kind.pulsed()).map(|a| (a.zone, a.kind));
-                    for a in self.alarms.iter_mut() {
-                        if a.kind.pulsed() {
-                            a.silenced = true;
+                if d == 1 && self.buf.is_empty() {
+                    let can_silence = |a: &super::panel::AlarmRt| !a.silenced && (a.kind.pulsed() || a.kind.is_co());
+                    if let Some(alarm) = self.alarms.iter().find(|a| can_silence(a)) {
+                        let (zone, kind) = (alarm.zone, alarm.kind);
+                        for alarm in self.alarms.iter_mut().filter(|a| can_silence(a)) {
+                            alarm.silenced = true;
                         }
+                        self.vista_alarm_mem_zone = Some((zone, kind));
+                        self.log(EvKind::Disarm, format!("{} alarm silenced with OFF", kind.label()));
                     }
-                    if mem.is_some() {
-                        self.vista_alarm_mem_zone = mem;
-                    }
-                    self.log(EvKind::Disarm, "Fire alarm silenced with OFF");
                 }
                 // # + 0 + 1: 6160V Voice Message Center — Record memo (up to 2.5 min, 1 stops).
                 if self.buf == "#0" && d == 1 {
@@ -2600,6 +2599,9 @@ impl Panel {
                 }
             }
         }
+        if self.troubles & tb::INPUT_DEVICE != 0 {
+            trouble_screens.push(("CHECK PC INPUT".into(), "Keyboard / Mouse".into()));
+        }
         if !open.is_empty() {
             if !trouble_screens.is_empty() && cycle % (trouble_screens.len() + 1) < trouble_screens.len() {
                 let (l1, l2) = &trouble_screens[cycle % (trouble_screens.len() + 1)];
@@ -2690,7 +2692,7 @@ impl Panel {
             if is_armed {
                 self.disarm(user, now);
             } else {
-                self.silence(user);
+                self.silence(user, now);
             }
             self.last_entered_code = None;
             self.vista_off_beep();

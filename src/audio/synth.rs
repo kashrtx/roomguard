@@ -287,7 +287,7 @@ impl Piezo {
 
     fn configure(&mut self) {
         let (f0, q, buzz, sat, second) = match self.voice {
-            KeypadVoice::Classic => (2780.0, 8.5, 0.30, 2.2, 0.36),
+            KeypadVoice::Classic => (2780.0, 13.0, 0.15, 1.45, 0.16),
             KeypadVoice::Pk5500 => {
                 // Buzzer Control "adjusts the keypad buzzer tone": 00 is off and
                 // 01 to 20 step the pitch. A recording of a real PowerSeries
@@ -410,12 +410,15 @@ fn speaker_6160(f: f32) -> [f32; 4] {
 const WAVE_SWEEP_S: f32 = 0.119;
 
 /// A tone built from its measured harmonics: gains of the 1st to 6th.
-fn additive(phase: f32, g: &[f32; 6]) -> f32 {
+fn additive(phase: f32, g: &[f32; 6], pitch: f32, sample_rate: f32) -> f32 {
     let p = TAU * phase;
     let mut v = 0.0;
     for (i, &gi) in g.iter().enumerate() {
-        if gi != 0.0 {
-            v += gi * ((i as f32 + 1.0) * p).sin();
+        let harmonic = i as f32 + 1.0;
+        let band = harmonic * pitch / sample_rate;
+        if gi != 0.0 && band < 0.5 {
+            let rolloff = ((0.5 - band) * 20.0).min(1.0);
+            v += gi * rolloff * (harmonic * p).sin();
         }
     }
     v
@@ -558,8 +561,11 @@ impl Siren {
             // Harmonics 30, 47, 45, 52 and 48 dB down.
             (2082.0, [1.0, 0.0316, 0.0045, 0.0056, 0.0025, 0.004])
         };
+        let f = f * (0.96 + 0.04 * self.amp);
         self.phase = (self.phase + f * dt).fract();
-        additive(self.phase, &g) * self.amp * 0.85
+        let pressure = additive(self.phase, &g, f, self.sr) * self.amp;
+        let horn = self.lp.lowpass(pressure);
+        (0.80 * pressure + 0.14 * horn) * (0.90 + 0.10 * self.amp)
     }
 
     /// Klaxon Master Blaster, a motor-driven siren, rebuilt from a recording
@@ -583,7 +589,7 @@ impl Siren {
         // The recording holds within about 1%, so only a slight shaft wobble.
         self.shaft = (self.shaft + (f / 12.0) * dt).fract();
         let wobble = 1.0 + 0.01 * (TAU * self.shaft).sin();
-        let chop = additive(self.theta, &[1.0, 0.89, 0.89, 0.22, 0.32, 0.1]);
+        let chop = additive(self.theta, &[1.0, 0.89, 0.89, 0.22, 0.32, 0.1], f, self.sr);
         // Air rushing through the rotor slots.
         self.count = self.count.wrapping_add(1);
         if self.count % 48 == 0 {
@@ -621,7 +627,7 @@ impl Siren {
         let f = 3555.0 + 230.0 * tri - 955.0 * (-self.rx_t / 0.015).exp();
         self.phase = (self.phase + f * dt).fract();
         // Harmonics 10, 19 and 15 dB down: a bright piezo.
-        additive(self.phase, &[1.0, 0.316, 0.112, 0.178, 0.0, 0.0]) * self.amp * 0.6
+        additive(self.phase, &[1.0, 0.316, 0.112, 0.178, 0.0, 0.0], f, self.sr) * self.amp * 0.6
     }
 
     /// 10-inch steel gong motor bell (Amseco MBL-10 / Potter MB-10 style).
@@ -1147,9 +1153,8 @@ impl Synth {
         interpolated * gain
     }
 
-    /// A peak limiter on everything summed into this output, so the keypad,
-    /// the voice and a siren playing together stay clean instead of clipping.
-    /// Below -1 dBFS it does nothing at all.
+    /// A peak limiter for the siren and monitoring-line bus. Keypad audio
+    /// has its own headroom and never controls, or passes through, its gain.
     fn limit(&mut self, x: f32) -> f32 {
         const CEILING: f32 = 0.891;
         if !x.is_finite() {
@@ -1212,8 +1217,8 @@ impl Synth {
             && !self.ring_on
             && self.click_left == 0
             && self.click_res.energy() < 1e-5;
-        let mix = if idle {
-            0.0
+        let (foreground, background) = if idle {
+            (0.0, 0.0)
         } else {
             // 6160V voice priority: let short confirmation / chime / keypress beeps
             // finish playing cleanly FIRST, then speak while ducking only continuous
@@ -1244,14 +1249,21 @@ impl Synth {
             let line = self.line_next() * self.vol_line;
             let ring = self.ring_next();
             let click = self.click_next() * self.vol_keypad * 0.12;
-            // A key beep, confirmation or the voice stays clear over a siren on
-            // the same output: the siren dips about 6 dB under it, the way a
-            // keypad right in front of you cuts through a siren on the wall.
-            let target = if has_seg || speaking { 0.5 } else { 1.0 };
-            let coef = if target < self.duck { self.duck_att } else { self.duck_rel };
-            self.duck = target + (self.duck - target) * coef;
-            (keypad * 0.8 + spoken + click + (siren + preview) * self.duck + line + ring) * self.vol_master
+            (keypad * 0.59 + spoken + click, siren + preview + line + ring)
         };
+        let foreground = (foreground * self.vol_master).clamp(-0.72, 0.72);
+        let background = self.limit(background * self.vol_master);
+        let target = if (on || has_seg || voice_active || playing_memo) && self.vol_keypad > 0.0 {
+            0.30
+        } else {
+            1.0
+        };
+        let coef = if target < self.duck { self.duck_att } else { self.duck_rel };
+        self.duck = target + (self.duck - target) * coef;
+        // Even the first sample of a beep gets its full headroom. The
+        // siren ducks smoothly except where a peak would clip the output.
+        let headroom = 0.92 - foreground.abs();
+        let background = (background * self.duck).clamp(-headroom, headroom);
         // Keeps the output awake. Silence lets many laptop speakers and USB,
         // HDMI and Bluetooth outputs power their amplifier down, and waking it
         // swallows the next short keypad beep. A 30 Hz tone at about -66 dBFS
@@ -1271,6 +1283,52 @@ impl Synth {
             5.0e-4
         };
         self.keepalive = -self.keepalive;
-        self.limit(mix) + (TAU * self.ka_phase).sin() * ka_level + self.keepalive
+        foreground + background + (TAU * self.ka_phase).sin() * ka_level + self.keepalive
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dsc_key_beep_waveform_is_preserved_over_a_full_volume_bell() {
+        for keypad in [KeypadVoice::Classic, KeypadVoice::Pk5500] {
+            for model in [SirenModel::Wave2F, SirenModel::MasterBlaster, SirenModel::Rx7c, SirenModel::MotorBell] {
+                let respond = |with_bell| {
+                    let mut s = Synth::new(48_000.0);
+                    s.apply(AudioCmd::Voice(keypad));
+                    s.apply(AudioCmd::BuzzerLevel(12));
+                    s.apply(AudioCmd::Volumes { master: 1.0, siren: 1.0, keypad: 1.0, line: 0.0 });
+                    s.apply(AudioCmd::Siren { model, warble: true });
+                    if with_bell {
+                        s.apply(AudioCmd::Bell(BellPattern::Steady));
+                    }
+                    s
+                };
+                let (mut mix, mut keys, mut bell, mut quiet) = (respond(true), respond(false), respond(true), respond(false));
+                for _ in 0..48_000 {
+                    mix.next();
+                    keys.next();
+                    bell.next();
+                    quiet.next();
+                }
+                mix.apply(AudioCmd::KeyBeep);
+                keys.apply(AudioCmd::KeyBeep);
+                let mut energy = 0.0;
+                for i in 0..3_000 {
+                    let mixed = mix.next();
+                    let solo = keys.next();
+                    let base = quiet.next();
+                    let background = bell.next() - base;
+                    if i >= 1_200 {
+                        let residual = (mixed - background * mix.duck) - solo;
+                        assert!(residual.abs() < 1e-5, "{keypad:?} with {model:?}: sample {i} changed by {residual}");
+                        energy += (solo - base).powi(2);
+                    }
+                }
+                assert!(energy > 1.0, "{keypad:?} beep was audible");
+            }
+        }
     }
 }

@@ -15,10 +15,7 @@ use crate::engine::{EngineHandle, View};
 use crate::paint::{self, alpha, dim, mix};
 use crate::theme;
 
-/// Design space accommodating the keypad body + left-swinging open door.
-pub const SIZE: Vec2 = Vec2::new(476.0, 276.0);
-
-// Keypad body coordinates inside SIZE (door swings left into x = 10..164).
+// The cover swings left of the keypad body.
 const BX: f32 = 166.0;
 const BY: f32 = 12.0;
 const KP_W: f32 = 176.0;
@@ -44,11 +41,13 @@ pub fn draw(
     t: f64,
 ) -> bool {
     let anim = input.door_anim_1550.clamp(0.0, 1.0);
-    // Ease smoothly so the closed unit sits centered on the wall and pans gently as the door opens left.
     let ease = anim * anim * (3.0 - 2.0 * anim);
-    let mut xf = Xf::fit(area, SIZE, 18.0);
-    let closed_shift = (1.0 - ease) * (-76.0);
-    xf.origin.x += xf.s(closed_shift);
+    let door_projection = ((ease * PI).cos() * (KP_W + 2.0)).min(0.0);
+    let bounds = Rect::from_min_max(
+        Pos2::new(BX + door_projection, BY),
+        Pos2::new(LED_X + LED_W, BY + LED_H + 3.0),
+    );
+    let xf = Xf::fit(area, bounds, 16.0);
 
     let p = ui.painter().clone();
     let l = lights;

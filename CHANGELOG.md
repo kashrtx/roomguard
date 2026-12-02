@@ -3,6 +3,27 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.3.1] - 2026-12-02
+
+### Keypad and siren audio
+
+- Keypad tones and speech have separate headroom from the siren and monitoring audio. On a shared speaker, the siren dips beneath keypad sounds so a full-volume alarm can no longer squeeze the keypad beep through the siren's limiter.
+- The classic keypad has a cleaner piezo resonance. Siren overtones taper out above the playback device's usable range, and the horn has a more gradual power-on pitch and fuller tone. Dedicated keypad and siren outputs remain selectable in **Settings → Sound**.
+
+### Keypad operation
+
+- On Windows, losing a keyboard or mouse is shown as a quiet trouble that clears after input devices return. An offline camera or Home Assistant sensor reports a supervisory fault and cannot create a new intrusion just by disconnecting.
+- On a computer keyboard, hold and release **F**, **A**, or **P** to use an emergency shortcut. A missing key release cancels the action. On-screen emergency keys still activate when their hold completes.
+- All three keypads make better use of the wall area and center around the housing and visible cover. **Settings → About** shows a clickable version button with progress toward the five-click Installer unlock.
+- On the voice keypad, **OFF** by itself silences local fire and carbon monoxide sounders while retaining alarm memory. Use your code and **OFF** to clear the display.
+
+### Home Assistant
+
+- A linked panel can disarm the intrusion system without canceling an active RoomGuard fire, panic, or medical alarm. Acknowledging an audible local emergency by entering a valid code can also clear a two-way alarm that RoomGuard triggered in Home Assistant.
+- A stale disarmed state can no longer confirm an Away or Night command. Unavailable companion sensors keep their last known information instead of publishing a false clear. Quiet intrusion and silent panic settings are respected when forwarding alarm triggers.
+
+Existing stable installations can use **Settings → Updates → Check now**. The release includes Windows, Linux, and universal macOS downloads.
+
 ## [2.3.0] - 2026-11-27
 
 RoomGuard 2.3.0 adds full two-way Home Assistant integration (wireless sensors, real physical alarm panel sync, two-way sirens, and alarm announcements), major audio routing and peak-limiting upgrades, quiet intrusion and lockable keypad mode, refined photo-referenced keypad housings, and deeper panel manual accuracy across PC1550, PC1832, and VistaGuard 20P.

@@ -83,9 +83,9 @@ impl SirenModel {
     }
     pub fn blurb(self) -> &'static str {
         match self {
-            SirenModel::Wave2F => "Flush mount re-entrant horn siren, 106 dB (steady or warble/yelp)",
-            SirenModel::MasterBlaster => "120 dB cast-metal motor siren, 1640 Hz, spins up and coasts down",
-            SirenModel::Rx7c => "Piercing indoor ceramic piezo warble sounder, 90-106 dB",
+            SirenModel::Wave2F => "Flush-mount re-entrant horn siren with a steady tone or fast warble",
+            SirenModel::MasterBlaster => "Cast-metal motor siren with a 1833 Hz full-speed tone, spin-up and coast-down",
+            SirenModel::Rx7c => "Indoor ceramic piezo sounder with a fast warble",
             SirenModel::MotorBell => "10-inch steel gong motor bell with metallic striker clatter",
         }
     }

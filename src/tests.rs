@@ -3548,3 +3548,119 @@ fn a_home_assistant_restart_is_not_a_trouble() {
     p.tick(t0 + secs(181), 0);
     assert_ne!(p.troubles & crate::engine::panel::tb::HOME_PANEL, 0, "an outage past the supervision window is a trouble");
 }
+
+#[test]
+fn local_emergencies_survive_ha_disarm_on_all_three_panels() {
+    use crate::home_assistant::{AlarmState, PanelLink};
+
+    for model in [Model::Pc1550, Model::Pc1832, Model::Vista20p] {
+        for kind in [AlarmKind::Fire, AlarmKind::Panic, AlarmKind::Medical] {
+            let now = Instant::now();
+            let mut p = panel(model);
+            p.set_panel_link(PanelLink::TwoWay, now);
+            p.sync_physical_panel(Some(AlarmState::Disarmed), false, now);
+            p.trigger(kind, 0, true, true, now);
+            p.out.clear();
+            p.sync_physical_panel(Some(AlarmState::Disarmed), true, now + secs(1));
+            assert!(p.live_alarms(now + secs(1)).any(|a| a.kind == kind), "{model:?} dropped {kind:?} on disarmed snapshot");
+
+            p.sync_physical_panel(Some(AlarmState::Away), true, now + secs(2));
+            p.sync_physical_panel(Some(AlarmState::Triggered), true, now + secs(3));
+            p.sync_physical_panel(None, false, now + secs(4));
+            p.sync_physical_panel(Some(AlarmState::Disarmed), true, now + secs(5));
+            p.tick(now + secs(5), 0);
+            assert!(p.armed.is_none(), "{model:?} failed to mirror remote disarm");
+            assert!(p.local_bell_active(now + secs(5)), "{model:?} lost its local {kind:?} siren");
+            assert!(!p.out.iter().any(|o| matches!(o, Out::Disarmed { .. })));
+
+            p.silence(1, now + secs(6));
+            assert!(!p.local_bell_active(now + secs(6)));
+            assert!(p.out.iter().any(|o| matches!(o, Out::HaPanelCmd(crate::engine::panel::HaPanelCmd::Disarm { .. }))));
+        }
+    }
+}
+
+#[test]
+fn losing_a_zone_or_computer_input_is_only_trouble() {
+    use crate::engine::panel::tb;
+
+    for model in [Model::Pc1550, Model::Pc1832, Model::Vista20p] {
+        let now = Instant::now();
+        let mut p = panel(model);
+        assert!(p.arm(ArmHow::AwayKey, 1, now));
+        let armed = now + secs(240);
+        p.tick(armed, 0);
+        p.inputs.input_device_lost = true;
+        p.inputs.cam_online = false;
+        p.set_zone(1, false, false, true, armed);
+        p.tick(armed + secs(1), 0);
+        assert!(p.troubles & tb::INPUT_DEVICE != 0);
+        assert!(p.troubles & tb::ZONE_FAULT != 0);
+        assert!(p.entry.is_none());
+        assert!(!p.local_bell_active(armed + secs(1)));
+        assert!(p.alarms.is_empty());
+        p.inputs.input_device_lost = false;
+        p.inputs.cam_online = true;
+        p.set_zone(1, false, false, false, armed + secs(2));
+        p.tick(armed + secs(2), 0);
+        assert_eq!(p.troubles & (tb::INPUT_DEVICE | tb::ZONE_FAULT), 0);
+        p.set_zone(1, true, false, false, armed + secs(3));
+        assert!(p.entry.is_some());
+    }
+}
+
+#[test]
+fn emergency_keyboard_shortcuts_require_a_deliberate_release() {
+    for model in [Model::Pc1550, Model::Pc1832, Model::Vista20p] {
+        let now = Instant::now();
+        let mut p = panel(model);
+        let threshold = Duration::from_millis(model.hold_ms() as u64);
+        p.keyboard_emergency(Key::Fire, None, now);
+        p.tick(now + secs(20), 0);
+        assert!(p.alarms.is_empty(), "{model:?} started an alarm with no key release");
+        p.keyboard_emergency(Key::Fire, Some(threshold - Duration::from_millis(1)), now + secs(21));
+        assert!(p.alarms.is_empty());
+        p.keyboard_emergency(Key::Fire, None, now + secs(22));
+        p.keyboard_emergency(Key::Fire, Some(threshold), now + secs(22) + threshold);
+        assert!(p.alarms.iter().any(|a| a.kind == AlarmKind::Fire), "{model:?} did not accept the completed shortcut");
+    }
+}
+
+#[test]
+fn ha_disarmed_cannot_acknowledge_an_away_or_night_command() {
+    use crate::engine::panel::HaExpect;
+    use crate::home_assistant::AlarmState;
+
+    assert!(!HaExpect::Night.matches(AlarmState::Disarmed));
+    assert!(!HaExpect::Away.matches(AlarmState::Disarmed));
+    assert!(HaExpect::Night.matches(AlarmState::Night));
+    assert!(HaExpect::Away.matches(AlarmState::AwayMax));
+}
+
+#[test]
+fn vista_off_silences_carbon_monoxide_and_retains_alarm_memory() {
+    let now = Instant::now();
+    let mut p = panel(Model::Vista20p);
+    p.trigger(AlarmKind::CarbonMonoxide, 2, true, true, now);
+    assert!(p.local_bell_active(now));
+    keys(&mut p, "1", now + secs(1));
+    assert!(!p.local_bell_active(now + secs(1)));
+    assert_eq!(p.vista_alarm_mem_zone, Some((2, AlarmKind::CarbonMonoxide)));
+    assert!(p.zones[1].alarm);
+}
+
+#[test]
+fn quiet_intrusion_does_not_forward_an_audible_ha_trigger() {
+    use crate::engine::panel::HaPanelCmd;
+    use crate::home_assistant::{AlarmState, PanelLink};
+    let now = Instant::now();
+    let mut p = panel(Model::Vista20p);
+    p.set_panel_link(PanelLink::TwoWay, now);
+    p.sync_physical_panel(Some(AlarmState::Disarmed), false, now);
+    p.quiet_intrusion = true;
+    p.trigger(AlarmKind::Burglary, 1, true, true, now);
+    p.trigger(AlarmKind::Panic, 0, false, false, now);
+    assert!(!p.out.iter().any(|o| matches!(o, Out::HaPanelCmd(HaPanelCmd::Trigger))));
+    p.trigger(AlarmKind::Fire, 0, true, true, now);
+    assert!(p.out.iter().any(|o| matches!(o, Out::HaPanelCmd(HaPanelCmd::Trigger))));
+}
