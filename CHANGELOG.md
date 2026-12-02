@@ -3,6 +3,25 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.3.2] - 2026-12-01
+
+### Quiet VISTA troubles
+
+VISTA trouble beeps are muted by default. The keypad and event history still show the fault, and the trouble notice includes **Play trouble beeps** to restore the original cadence. You can also change this under **Settings → Sound**. Entry warnings, chimes, panic, and alarm sounds keep working.
+
+### Missed check-in alerts
+
+RoomGuard can check in with Home Assistant every 30 seconds while armed. Install the watchdog package on a separate Home Assistant device, then enable **Send armed check-ins to Home Assistant** while disarmed. Two minutes without a check-in produces an outage alert, even if RoomGuard has stopped. The setup guide includes optional ntfy forwarding. [Watchdog setup](https://github.com/kashrtx/roomguard/blob/v2.3.2/docs/HOME_ASSISTANT_WINDOWS.md#alert-when-the-roomguard-pc-goes-offline)
+
+### Face disarm and saved-state recovery
+
+- Face disarm requires a randomized head turn and a second match when you face the camera again. It works during a local panel's entry delay. A keypad code is always available. New installs start with face disarm off, and existing installs use the new check when face disarm is enabled.
+- RoomGuard checks its settings, saved panel state and codes, and face enrollments for unexpected changes. If a file changes or disappears, the app can restore its last saved copy and show a recovery notice. Both copies remain under your OS account. Make settings changes through the app.
+
+Local tests covered the new behavior, including synthetic head-turn sequences, a mock Home Assistant connection, and recovery after settings were replaced while RoomGuard was running. Webcam performance and ntfy delivery depend on your setup.
+
+Update from an existing stable build with **Settings → Updates → Check now**.
+
 ## [2.3.1] - 2026-12-02
 
 ### Keypad and siren audio
