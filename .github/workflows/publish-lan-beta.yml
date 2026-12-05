@@ -25,9 +25,11 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+          log-accepted-android-sdk-licenses: false
       - name: Verify signed APK and rebuild from source
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
           android/build-apk.sh "$RUNNER_TEMP/roomguard-android-unsigned.apk"
           sha256sum --check release-assets/SHA256SUMS
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --min-sdk-version 23 release-assets/roomguard-android.apk
