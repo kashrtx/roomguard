@@ -3,6 +3,17 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.0-beta.3] - 2026-12-05
+
+- The desktop host now shows keypads that are actively looking for a host. Enter the six-digit code on the keypad, then approve the matching device on the host.
+- Android and desktop keypads can recover an interrupted approval over the same verified connection identity. Android reports where setup failed and supports a manual host address when discovery is blocked.
+- Android **Wall Keypad mode** fills the display with the selected desktop keypad face on a pure black background. Hold the display or indicator lights, or press Back, to reveal controls. Day, Night, and Auto change the keypad artwork as well as the screen lighting.
+- The wall display can shift the keypad and touch targets together while idle. It dims after inactivity and goes fully black while audio and LAN sync continue. The first touch only wakes the panel.
+
+Update both the desktop host and Android keypad for the new discovery and approval flow. The signed Android APK installs over the previous beta.
+
+[LAN and Wall Keypad setup](https://github.com/kashrtx/roomguard/blob/v2.4.0-beta.3/docs/NETWORK_KEYPADS.md)
+
 ## [2.4.0-beta.2] - 2026-12-05
 
 - Pair with six digits. Generate a temporary code under **Settings → Network**, select the host on the keypad, enter the code and approve the device on the PC. The exchange verifies the code without transmitting it and pins the host for subsequent connections.

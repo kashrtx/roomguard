@@ -18,6 +18,9 @@ pub(super) struct Geometry {
     lcd: Option<[f32; 4]>,
     lights: Vec<[f32; 2]>,
     pub(super) keys: Vec<(u32, [f32; 4])>,
+    controls: Option<[f32; 4]>,
+    #[serde(skip)]
+    pub(super) face_only: bool,
 }
 
 pub(super) fn rect_box(rect: Rect) -> [f32; 4] {
@@ -32,6 +35,7 @@ impl Geometry {
         self.scale = xf.scale;
     }
     pub(super) fn lcd(&mut self, rect: Rect) { self.lcd = Some(rect_box(rect)); }
+    pub(super) fn controls(&mut self, rect: Rect) { self.controls = Some(rect_box(rect)); }
     pub(super) fn light(&mut self, p: egui::Pos2) { self.lights.push([p.x, p.y]); }
 }
 
@@ -41,12 +45,17 @@ pub(crate) struct Export {
     drawn: usize,
     awaiting: bool,
     input: KeyInput,
+    wall: bool,
+    lights: f32,
 }
 
 impl Export {
     pub(crate) fn new(dir: PathBuf) -> Self {
         std::fs::create_dir_all(&dir).expect("create keypad export directory");
-        Self { dir, stage: 0, drawn: 0, awaiting: false, input: KeyInput::default() }
+        let theme = std::env::var("ROOMGUARD_KEYPAD_EXPORT").unwrap_or_default();
+        let wall = matches!(theme.as_str(), "wall-day" | "wall-night");
+        let lights = if theme == "wall-night" { 0.28 } else { 1.0 };
+        Self { dir, stage: 0, drawn: 0, awaiting: false, input: KeyInput::default(), wall, lights }
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context, engine: &EngineHandle, audio: &AudioHandle) {
@@ -79,13 +88,14 @@ impl Export {
         self.input.door_anim_1550 = open;
         self.input.door_anim_5500 = open;
         self.input.door_anim_6160 = open;
-        self.input.geometry = Some(Geometry::default());
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(210, 204, 192))).show(ctx, |ui| {
+        self.input.geometry = Some(Geometry { face_only: self.wall && open == 1.0, ..Geometry::default() });
+        let background = if self.wall { Color32::BLACK } else { Color32::from_rgb(210, 204, 192) };
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(background)).show(ctx, |ui| {
             let area = ui.max_rect().shrink(66.0);
             match model {
-                Model::Pc1550 => classic::draw(ui, area, &view, &mut self.input, engine, audio, 1.0, 0.0),
-                Model::Pc1832 => lcd::draw(ui, area, &view, &mut self.input, engine, audio, 1.0, 0.0),
-                Model::Vista20p => vista::draw(ui, area, &view, &mut self.input, engine, audio, 1.0, 0.0),
+                Model::Pc1550 => classic::draw(ui, area, &view, &mut self.input, engine, audio, self.lights, 0.0),
+                Model::Pc1832 => lcd::draw(ui, area, &view, &mut self.input, engine, audio, self.lights, 0.0),
+                Model::Vista20p => vista::draw(ui, area, &view, &mut self.input, engine, audio, self.lights, 0.0),
             };
         });
         self.drawn += 1;

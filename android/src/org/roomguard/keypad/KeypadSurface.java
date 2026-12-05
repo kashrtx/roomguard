@@ -13,6 +13,7 @@ import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
+import android.app.AlertDialog;
 import android.widget.FrameLayout;
 
 import org.json.JSONArray;
@@ -23,6 +24,7 @@ import java.io.InputStream;
 
 /** Displays the desktop painter's rasterized surfaces with live LEDs and dot-matrix pixels. */
 final class KeypadSurface extends FrameLayout {
+    interface DialogPresenter { void show(AlertDialog dialog); }
     interface Input { void key(int key, boolean down, boolean canceled); }
     private static final int WALL = 0xffd2ccc0;
     private static final String[] KEYS = {
@@ -37,6 +39,8 @@ final class KeypadSurface extends FrameLayout {
     private final Paint ink = new Paint();
     private final AssetManager assets;
     private final Input input;
+    private final Runnable reveal;
+    private final DialogPresenter showDialog;
     private final byte[] glyphs;
     private final RectF drawBox = new RectF();
     private final RectF source = new RectF();
@@ -48,34 +52,45 @@ final class KeypadSurface extends FrameLayout {
     private Rect[] lights;
     private float unit;
     private String model = "";
-    private boolean open, full;
+    private boolean open, full, wall, night, shift;
     private JSONObject state = new JSONObject();
     private int down = -1;
     private String lastVisual = "";
 
-    KeypadSurface(Context context, Input input) {
+    KeypadSurface(Context context, Input input, Runnable reveal, DialogPresenter showDialog) {
         super(context);
         this.input = input;
+        this.reveal = reveal;
+        this.showDialog = showDialog;
         assets = context.getAssets();
         glyphs = asset("glyphs.bin");
         setWillNotDraw(false);
         setBackgroundColor(WALL);
     }
 
-    void layoutFor(String next, boolean coverOpen, boolean fullCover) {
-        if (next.equals(model) && open == coverOpen && full == fullCover) return;
-        if (down >= 0) input.key(down, false, true);
-        down = -1;
-        boolean newArtwork = !next.equals(model) || open != coverOpen;
+    boolean isHeld() { return down >= 0; }
+
+    void layoutFor(String next, boolean coverOpen, boolean fullCover, boolean onWall, boolean dark, boolean pixelShift) {
+        dark &= onWall;
+        pixelShift &= onWall;
+        if (next.equals(model) && open == coverOpen && full == fullCover && wall == onWall
+                && night == dark && shift == pixelShift) return;
+        boolean newArtwork = !next.equals(model) || open != coverOpen || wall != onWall || night != dark;
         model = next;
         open = coverOpen;
         full = fullCover;
+        wall = onWall;
+        night = dark;
+        shift = pixelShift;
+        setBackgroundColor(wall ? Color.BLACK : WALL);
         if (!newArtwork) {
             requestLayout();
             invalidate();
             return;
         }
-        String prefix = model + (open ? ".open" : ".closed");
+        int previousKey = down;
+        down = -1;
+        String prefix = (wall ? (night ? "wall-night." : "wall-day.") : "") + model + (open ? ".open" : ".closed");
         background = image(prefix + ".png");
         active = image(prefix + ".lights.png");
         try {
@@ -97,11 +112,16 @@ final class KeypadSurface extends FrameLayout {
                 int key = item.getInt(0);
                 addView(button(key, rect(item.getJSONArray(1))));
             }
+            if (wall) {
+                JSONArray controls = art.optJSONArray("controls");
+                addView(menuTarget(controls == null ? lcd : rect(controls)));
+            }
         } catch (Exception error) {
             throw new IllegalStateException("Invalid desktop keypad artwork", error);
         }
         requestLayout();
         invalidate();
+        if (previousKey >= 0) input.key(previousKey, false, true);
     }
 
     void panel(JSONObject panel) {
@@ -117,9 +137,28 @@ final class KeypadSurface extends FrameLayout {
     }
 
     void cancel() {
-        if (down >= 0) input.key(down, false, true);
+        int previous = down;
         down = -1;
+        if (previous >= 0) input.key(previous, false, true);
         invalidate();
+    }
+
+    private View menuTarget(RectF hit) {
+        View target = new View(getContext());
+        target.setTag(hit);
+        target.setFocusable(true);
+        target.setContentDescription("Wall keypad controls");
+        target.setSoundEffectsEnabled(false);
+        target.setOnLongClickListener(view -> { reveal.run(); return true; });
+        // Provide a direct accessibility action without making a short touch open the controls.
+        target.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo node) {
+                super.onInitializeAccessibilityNodeInfo(view, node);
+                node.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK, "Show controls"));
+            }
+        });
+        return target;
     }
 
     private Button button(int key, RectF hit) {
@@ -136,10 +175,10 @@ final class KeypadSurface extends FrameLayout {
         button.setSoundEffectsEnabled(false);
         button.setOnClickListener(v -> {
             if (key >= 12 && key <= 14) {
-                new android.app.AlertDialog.Builder(getContext()).setTitle(labels[key])
+                showDialog.show(new AlertDialog.Builder(getContext()).setTitle(labels[key])
                     .setMessage("Activate this emergency key?")
                     .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Activate", (d, which) -> accessibleHold(button, key)).show();
+                    .setPositiveButton("Activate", (d, which) -> accessibleHold(button, key)).create());
             } else if (key == 17 || key == 18 || key == 20 || key == 21 || key == 19) {
                 accessibleHold(button, key);
             } else {
@@ -193,10 +232,11 @@ final class KeypadSurface extends FrameLayout {
         if (background == null || getWidth() <= 0 || getHeight() <= 0) return;
         source.set(0, 0, background.getWidth(), background.getHeight());
         float compact = getResources().getConfiguration().smallestScreenWidthDp;
-        if (compact < 600 && getWidth() > getHeight() && open && !full && !model.equals("Pc1550"))
+        if (!wall && compact < 600 && getWidth() > getHeight() && open && !full && !model.equals("Pc1550"))
             source.bottom = Math.min(source.bottom, face.bottom);
         bitmapCrop.set(0, 0, (int) source.right, (int) source.bottom);
-        float scale = Math.min(getWidth() / source.width(), getHeight() / source.height());
+        float inset = shift ? getResources().getDisplayMetrics().density * 7 : 0;
+        float scale = Math.min((getWidth() - 2 * inset) / source.width(), (getHeight() - 2 * inset) / source.height());
         float w = source.width() * scale;
         float h = source.height() * scale;
         drawBox.set((getWidth() - w) / 2, (getHeight() - h) / 2, (getWidth() + w) / 2, (getHeight() + h) / 2);

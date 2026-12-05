@@ -26,6 +26,9 @@ use crate::util;
 
 const DISCOVERY_PORT: u16 = 37854;
 const PANEL_PORT: u16 = 37855;
+const SEEK: &[u8] = b"RoomGuard seeking 1 ";
+const SEEK_TIME: Duration = Duration::from_secs(18);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const QUERY: &[u8] = b"RoomGuard discover 1";
 const MAX_FRAME: usize = 24 * 1024;
 const MAX_CONNECTIONS: usize = 20;
@@ -165,6 +168,12 @@ pub struct HostFound {
     pub address: String,
 }
 #[derive(Clone)]
+pub struct Seeking {
+    pub name: String,
+    pub address: Ipv4Addr,
+    seen: Instant,
+}
+#[derive(Clone)]
 pub struct Pending {
     pub id: String,
     pub name: String,
@@ -187,6 +196,7 @@ pub struct Display {
     pub pending: Vec<Pending>,
     pub devices: Vec<Device>,
     pub hosts: Vec<HostFound>,
+    pub seeking: Vec<Seeking>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Credential {
@@ -246,6 +256,7 @@ struct State {
     camera: Option<CameraReport>,
     remote: Option<Remote>,
     hosts: Vec<HostFound>,
+    seeking: HashMap<Ipv4Addr, Seeking>,
 }
 
 enum ClientCmd {
@@ -309,7 +320,11 @@ impl Handle {
             id: d.id.clone(), name: d.name.clone(), camera: d.camera, zone: d.zone, model: d.model,
             online: s.seen.get(&d.id).is_some_and(|seen| now.saturating_duration_since(seen.at) < IO_TIMEOUT),
         }).collect()).unwrap_or_default();
-        Display { invite, message: s.message.clone(), pending, devices, hosts: s.hosts.clone() }
+        let mut seeking: Vec<_> = s.seeking.values().filter(|seeker| now.duration_since(seeker.seen) < SEEK_TIME
+            && !s.joins.values().any(|join| join.end > now && matches!(join.decision, Decision::Pending) && join.info.address == seeker.address))
+            .cloned().collect();
+        seeking.sort_by(|a, b| a.name.cmp(&b.name).then(a.address.cmp(&b.address)));
+        Display { invite, message: s.message.clone(), pending, devices, hosts: s.hosts.clone(), seeking }
     }
     pub fn invite(&self) {
         if self.mode != Mode::Host { return; }
@@ -528,10 +543,14 @@ fn socket(address: SocketAddr) -> io::Result<TcpStream> {
     Ok(tcp)
 }
 
+fn timeouts(tcp: &TcpStream, duration: Duration) -> io::Result<()> {
+    tcp.set_read_timeout(Some(duration))?;
+    tcp.set_write_timeout(Some(duration))
+}
+
 fn prepare(tcp: &TcpStream) -> io::Result<()> {
     tcp.set_nodelay(true)?;
-    tcp.set_read_timeout(Some(IO_TIMEOUT))?;
-    tcp.set_write_timeout(Some(IO_TIMEOUT))
+    timeouts(tcp, SETUP_TIMEOUT)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -539,6 +558,7 @@ fn prepare(tcp: &TcpStream) -> io::Result<()> {
 enum Request {
     PairStart { public: String },
     PairProof { proof: String, name: String, camera: bool },
+    Resume { ticket: String },
     Login { device: String, token: String },
     Wait,
     Poll { revision: u64, epoch: u64, keys: Vec<u8>, camera: Option<CameraReport> },
@@ -549,7 +569,7 @@ enum Request {
 enum Reply<'a> {
     Error { message: &'static str },
     PairChallenge { public: &'a str, salt: &'a str },
-    PairVerified { proof: &'a str },
+    PairVerified { proof: &'a str, ticket: &'a str },
     Pending,
     Joined { fingerprint: &'a str, device: &'a str, token: &'a str },
     State { panel: Option<&'a Snapshot>, remaining_ms: Option<u64> },
@@ -561,7 +581,7 @@ enum Reply<'a> {
 enum Incoming {
     Error { message: String },
     PairChallenge { public: String, salt: String },
-    PairVerified { proof: String },
+    PairVerified { proof: String, #[serde(default)] ticket: Option<String> },
     Pending,
     Joined { fingerprint: String, device: String, token: String },
     State { panel: Option<Snapshot>, remaining_ms: Option<u64> },
@@ -569,10 +589,10 @@ enum Incoming {
 }
 
 fn send<T: Serialize, S: Write>(stream: &mut S, value: &T) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(|_| invalid("Invalid network message"))?;
+    let mut bytes = serde_json::to_vec(value).map_err(|_| invalid("Invalid network message"))?;
     if bytes.len() >= MAX_FRAME { return Err(invalid("Network message is too large")); }
+    bytes.push(b'\n');
     stream.write_all(&bytes)?;
-    stream.write_all(b"\n")?;
     stream.flush()
 }
 
@@ -597,8 +617,10 @@ fn host(handle: &Handle, cfg: &Config, engine: Sender<EngineMsg>) -> io::Result<
     let tls = server_tls(&identity)?;
     let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PANEL_PORT))?;
     tcp.set_nonblocking(true)?;
-    let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT))?;
-    udp.set_nonblocking(true)?;
+    let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT)).and_then(|udp| {
+        udp.set_nonblocking(true)?;
+        Ok(udp)
+    });
     let announcement = serde_json::to_vec(&HostFound { name: name(&cfg.name), fingerprint: fingerprint.clone(), address: String::new() })
         .map_err(io::Error::other)?;
     {
@@ -606,18 +628,31 @@ fn host(handle: &Handle, cfg: &Config, engine: Sender<EngineMsg>) -> io::Result<
         state.identity = Some(identity);
         state.fingerprint = fingerprint;
     }
-    handle.message("Hosting on this network".into());
+    handle.message(match &udp {
+        Ok(_) => "Hosting on this network".into(),
+        Err(error) => format!("Hosting by address · Discovery unavailable: {error}"),
+    });
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut packet = [0; 256];
+    let mut packet = [0; 512];
     let mut greetings = HashMap::new();
     while !handle.stopped.load(Ordering::Relaxed) {
-        if let Ok((len, address)) = udp.recv_from(&mut packet) {
-            if matches!(address.ip(), std::net::IpAddr::V4(ip) if local_ip(ip)) && &packet[..len] == QUERY {
-                let now = Instant::now();
-                greetings.retain(|_, last| now.saturating_duration_since(*last) < Duration::from_millis(250));
-                if greetings.len() < 64 && !greetings.contains_key(&address.ip()) {
-                    greetings.insert(address.ip(), now);
-                    let _ = udp.send_to(&announcement, address);
+        if let Some((udp, (len, address))) = udp.as_ref().ok()
+            .and_then(|socket| socket.recv_from(&mut packet).ok().map(|packet| (socket, packet)))
+        {
+            if let std::net::IpAddr::V4(ip) = address.ip() {
+                if local_ip(ip) && len < packet.len() {
+                    let message = &packet[..len];
+                    if let Some(label) = message.strip_prefix(SEEK).and_then(|body| std::str::from_utf8(body).ok()) {
+                        remember_seeker(handle, ip, label);
+                    }
+                    if message == QUERY {
+                        let now = Instant::now();
+                        greetings.retain(|_, last| now.saturating_duration_since(*last) < Duration::from_millis(250));
+                        if greetings.len() < 64 && !greetings.contains_key(&ip) {
+                            greetings.insert(ip, now);
+                            let _ = udp.send_to(&announcement, address);
+                        }
+                    }
                 }
             }
         }
@@ -641,60 +676,52 @@ fn host(handle: &Handle, cfg: &Config, engine: Sender<EngineMsg>) -> io::Result<
     Ok(())
 }
 
+fn remember_seeker(handle: &Handle, ip: Ipv4Addr, label: &str) {
+    let now = Instant::now();
+    let mut state = handle.state();
+    state.seeking.retain(|_, hint| now.duration_since(hint.seen) < SEEK_TIME);
+    if state.seeking.len() < MAX_CONNECTIONS || state.seeking.contains_key(&ip) {
+        state.seeking.insert(ip, Seeking { name: name(label), address: ip, seen: now });
+    }
+}
+
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, engine: Sender<EngineMsg>) -> io::Result<()> {
     prepare(&tcp)?;
     let mut wire = BufReader::new(StreamOwned::new(ServerConnection::new(tls).map_err(io::Error::other)?, tcp));
-    let (device, token) = match receive(&mut wire)? {
+    let request = match receive(&mut wire) {
+        Ok(request) => request,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return send(wire.get_mut(), &Reply::Error { message: "RoomGuard could not read the first message. Update both devices and try again." });
+        }
+        Err(error) => return Err(error),
+    };
+    let (device, token) = match request {
         Request::PairStart { public } => {
             let pending = match authenticate_pairing(&mut wire, handle, ip, &public) {
                 Ok(pending) => pending,
-                Err(_) => {
-                    send(wire.get_mut(), &Reply::Error {
-                        message: "Pairing failed. Check the six-digit code or generate a new one on the host.",
-                    })?;
-                    return Ok(());
+                Err(error) => {
+                    let message = match error.kind() {
+                        io::ErrorKind::PermissionDenied => "That pairing code is incorrect.",
+                        io::ErrorKind::NotFound => "Generate a fresh six-digit pairing code on the host.",
+                        _ => "Pairing could not complete. Generate a new code on the host and try again.",
+                    };
+                    return send(wire.get_mut(), &Reply::Error { message });
                 }
             };
-            let _cleanup = PendingConnection { handle, id: &pending.info.id };
             if !matches!(receive(&mut wire)?, Request::Wait) {
                 return Err(invalid("Invalid approval poll"));
             }
-            loop {
-                if Instant::now() >= pending.end || handle.stopped.load(Ordering::Relaxed) {
-                    send(wire.get_mut(), &Reply::Error { message: "The approval window expired." })?;
-                    return Ok(());
-                }
-                let decision = {
-                    let mut s = handle.state();
-                    match s.joins.get(&pending.info.id).map(|j| &j.decision) {
-                        Some(Decision::Approved(credential)) => {
-                            let credential = credential.clone();
-                            s.joins.remove(&pending.info.id);
-                            Some(Ok(credential))
-                        }
-                        Some(Decision::Pending) => None,
-                        _ => Some(Err(())),
-                    }
-                };
-                match decision {
-                    Some(Ok(credential)) => {
-                        send(wire.get_mut(), &Reply::Joined { fingerprint: &credential.fingerprint, device: &credential.device, token: &credential.token })?;
-                        return Ok(());
-                    }
-                    Some(Err(())) => {
-                        send(wire.get_mut(), &Reply::Error { message: "The host declined this keypad." })?;
-                        return Ok(());
-                    }
-                    None => send(wire.get_mut(), &Reply::Pending)?,
-                }
-                if !matches!(receive(&mut wire)?, Request::Wait) { return Err(invalid("Invalid approval poll")); }
-            }
+            return serve_approval(&mut wire, handle, &pending.info.id);
+        }
+        Request::Resume { ticket } if is_hex(&ticket, 32) => {
+            return serve_approval(&mut wire, handle, &ticket);
         }
         Request::Login { device, token } => (device, token),
         _ => return Err(invalid("A keypad must join or authenticate first")),
     };
+    timeouts(&wire.get_ref().sock, IO_TIMEOUT)?;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let camera_allowed;
     {
@@ -707,6 +734,8 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
             return Ok(());
         };
         camera_allowed = found.camera;
+        // Login confirms that the keypad saved the credential and no longer needs its ticket.
+        s.joins.retain(|_, join| !matches!(&join.decision, Decision::Approved(c) if c.device == device));
         s.seen.insert(device.clone(), Seen { generation, at: Instant::now(), camera: None });
     }
     send(wire.get_mut(), &Reply::Ready)?;
@@ -745,17 +774,33 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
     Ok(())
 }
 
-struct JoinStart { info: Pending, end: Instant }
+struct JoinStart { info: Pending }
 
-struct PendingConnection<'a> {
-    handle: &'a Handle,
-    id: &'a str,
-}
-
-impl Drop for PendingConnection<'_> {
-    fn drop(&mut self) {
-        self.handle.state().joins.remove(self.id);
-        self.handle.context.request_repaint();
+fn serve_approval(
+    wire: &mut BufReader<StreamOwned<ServerConnection, TcpStream>>,
+    handle: &Handle,
+    ticket: &str,
+) -> io::Result<()> {
+    loop {
+        let reply = {
+            let state = handle.state();
+            match state.joins.get(ticket).filter(|j| Instant::now() < j.end && !handle.stopped.load(Ordering::Relaxed)) {
+                Some(join) => match &join.decision {
+                    Decision::Pending => None,
+                    Decision::Rejected => Some(Err("The host declined this keypad.")),
+                    Decision::Approved(credential) => Some(Ok(credential.clone())),
+                },
+                None => Some(Err("This approval expired. Generate a new code on the host.")),
+            }
+        };
+        match reply {
+            Some(Err(message)) => return send(wire.get_mut(), &Reply::Error { message }),
+            Some(Ok(c)) => return send(wire.get_mut(), &Reply::Joined {
+                fingerprint: &c.fingerprint, device: &c.device, token: &c.token,
+            }),
+            None => send(wire.get_mut(), &Reply::Pending)?,
+        }
+        if !matches!(receive(wire)?, Request::Wait) { return Err(invalid("Invalid approval poll")); }
     }
 }
 
@@ -768,7 +813,7 @@ fn authenticate_pairing(
         let mut state = handle.state();
         let invite = state.invite.as_mut()
             .filter(|i| Instant::now() < i.end && i.remaining > 0)
-            .ok_or_else(|| invalid("Pairing code has expired"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Pairing code has expired"))?;
         invite.remaining -= 1;
         (invite.salt, invite.verifier.clone())
     };
@@ -784,9 +829,11 @@ fn authenticate_pairing(
     };
     let proof = is_hex(&proof, 64).then(|| util::hex_decode(&proof)).flatten()
         .ok_or_else(|| invalid("Invalid pairing proof"))?;
-    exchange.verify_client(&proof).map_err(|_| invalid("Incorrect pairing code"))?;
+    exchange.verify_client(&proof).map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "Incorrect pairing code"))?;
     let pending = begin_join(handle, &salt, &name, camera, address)?;
-    send(wire.get_mut(), &Reply::PairVerified { proof: &util::hex_encode(exchange.proof()) })?;
+    send(wire.get_mut(), &Reply::PairVerified {
+        proof: &util::hex_encode(exchange.proof()), ticket: &pending.info.id,
+    })?;
     Ok(pending)
 }
 
@@ -803,7 +850,7 @@ fn begin_join(handle: &Handle, salt: &[u8; 16], label: &str, camera: bool, addre
     let end = now + INVITE_TIME;
     s.joins.insert(info.id.clone(), Join { info: info.clone(), end, decision: Decision::Pending });
     handle.context.request_repaint();
-    Ok(JoinStart { info, end })
+    Ok(JoinStart { info })
 }
 
 #[derive(Debug)]
@@ -849,7 +896,7 @@ fn connect_with(address: SocketAddr, fingerprint: Option<&str>) -> io::Result<Cl
     Ok(BufReader::new(StreamOwned::new(ClientConnection::new(Arc::new(tls), server).map_err(io::Error::other)?, tcp)))
 }
 
-fn discover() -> Vec<HostFound> {
+fn discover(seeking: Option<&str>) -> Vec<HostFound> {
     let Ok(udp) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return Vec::new(); };
     if udp.set_broadcast(true).is_err() || udp.set_read_timeout(Some(Duration::from_millis(100))).is_err() { return Vec::new(); }
     let mut destinations = HashSet::from([Ipv4Addr::BROADCAST, Ipv4Addr::LOCALHOST]);
@@ -860,13 +907,20 @@ fn discover() -> Vec<HostFound> {
             }
         }
     }
-    for address in destinations { let _ = udp.send_to(QUERY, (address, DISCOVERY_PORT)); }
+    let beacon = seeking.map(|label| [SEEK, name(label).as_bytes()].concat());
+    for address in destinations {
+        let _ = udp.send_to(QUERY, (address, DISCOVERY_PORT));
+        if let Some(beacon) = &beacon {
+            let _ = udp.send_to(beacon, (address, DISCOVERY_PORT));
+        }
+    }
     let mut hosts = Vec::new();
     let mut known = HashSet::new();
     let mut bytes = [0; 512];
     let end = Instant::now() + Duration::from_millis(800);
     while Instant::now() < end && hosts.len() < MAX_CONNECTIONS {
         if let Ok((size, ip)) = udp.recv_from(&mut bytes) {
+            if ip.port() != DISCOVERY_PORT || !matches!(ip.ip(), std::net::IpAddr::V4(ip) if local_ip(ip)) { continue; }
             if let Ok(mut host) = serde_json::from_slice::<HostFound>(&bytes[..size]) {
                 if is_hex(&host.fingerprint, 32) && known.insert((ip.ip(), host.fingerprint.clone())) {
                     host.name = name(&host.name);
@@ -898,27 +952,42 @@ fn join(handle: &Handle, address: &str, code: &str, label: &str, camera: bool) -
     let exchange = client.process_reply(&a, &pairing_identity(&fingerprint), code.as_bytes(), &salt, &public)
         .map_err(|_| invalid("Invalid pairing challenge"))?;
     send(wire.get_mut(), &Request::PairProof { proof: util::hex_encode(exchange.proof()), name: name(label), camera })?;
-    match receive(&mut wire)? {
-        Incoming::PairVerified { proof } if is_hex(&proof, 64) => {
+    let ticket = match receive(&mut wire)? {
+        Incoming::PairVerified { proof, ticket } if is_hex(&proof, 64) => {
             let proof = util::hex_decode(&proof).ok_or_else(|| invalid("Invalid host pairing proof"))?;
             exchange.verify_server(&proof).map_err(|_| invalid("Host could not prove the pairing code"))?;
+            ticket.filter(|ticket| is_hex(ticket, 32))
         }
         Incoming::Error { message } => return Err(invalid(&message)),
         _ => return Err(invalid("The host did not authenticate the pairing code")),
-    }
-    send(wire.get_mut(), &Request::Wait)?;
+    };
     let end = Instant::now() + INVITE_TIME;
+    let mut next = Request::Wait;
     while Instant::now() < end && !handle.stopped.load(Ordering::Relaxed) {
-        match receive(&mut wire)? {
-            Incoming::Joined { fingerprint: verified, device, token } if equal(&verified, &fingerprint) => {
+        let reply = send(wire.get_mut(), &next).and_then(|()| receive(&mut wire));
+        match reply {
+            Ok(Incoming::Joined { fingerprint: verified, device, token }) if equal(&verified, &fingerprint) => {
                 return Ok(Credential { fingerprint, device, token })
             }
-            Incoming::Pending => {
+            Ok(Incoming::Pending) => {
                 handle.message("Waiting for approval on the host".into());
                 std::thread::sleep(Duration::from_millis(550));
-                send(wire.get_mut(), &Request::Wait)?;
+                next = Request::Wait;
             }
-            Incoming::Error { message } => return Err(invalid(&message)),
+            Err(error) => {
+                let Some(ticket) = &ticket else { return Err(error); };
+                handle.message("Reconnecting to the host for approval".into());
+                // Keep the existing authenticated request while the network comes back.
+                wire = loop {
+                    if Instant::now() >= end || handle.stopped.load(Ordering::Relaxed) {
+                        return Err(invalid("The approval connection timed out"));
+                    }
+                    std::thread::sleep(Duration::from_millis(850));
+                    if let Ok(wire) = connect_to((ip, PANEL_PORT).into(), &fingerprint) { break wire; }
+                };
+                next = Request::Resume { ticket: ticket.clone() };
+            }
+            Ok(Incoming::Error { message }) => return Err(invalid(&message)),
             _ => return Err(invalid("Unexpected pairing response")),
         }
     }
@@ -938,7 +1007,7 @@ fn client(handle: &Handle, cfg: &Config, commands: Receiver<ClientCmd>) {
     handle.message(if saved.is_some() { "Connecting to the saved RoomGuard host".into() } else { "Find a host and enter its six-digit pairing code".into() });
     while !handle.stopped.load(Ordering::Relaxed) {
         if saved.is_none() && wire.is_none() && Instant::now() >= discovery_at {
-            let hosts = discover();
+            let hosts = discover(Some(&cfg.name));
             handle.state().hosts = hosts;
             handle.context.request_repaint();
             discovery_at = Instant::now() + Duration::from_secs(8);
@@ -947,7 +1016,8 @@ fn client(handle: &Handle, cfg: &Config, commands: Receiver<ClientCmd>) {
         match commands.recv_timeout(wait) {
             Ok(ClientCmd::Discover) => {
                 if wire.is_none() {
-                    handle.state().hosts = discover();
+                    let hosts = discover(saved.is_none().then_some(cfg.name.as_str()));
+                    handle.state().hosts = hosts;
                     handle.context.request_repaint();
                 }
             }
@@ -1009,13 +1079,13 @@ fn client(handle: &Handle, cfg: &Config, commands: Receiver<ClientCmd>) {
                 let mut wire = connect(address, &credential.fingerprint)?;
                 send(wire.get_mut(), &Request::Login { device: credential.device.clone(), token: credential.token.clone() })?;
                 match receive(&mut wire)? {
-                    Incoming::Ready => Ok(wire),
+                    Incoming::Ready => { timeouts(&wire.get_ref().sock, IO_TIMEOUT)?; Ok(wire) },
                     Incoming::Error { message } => Err(invalid(&message)),
                     _ => Err(invalid("Unexpected host login response")),
                 }
             };
             let connection = enter(&preferred).or_else(|first| {
-                let hosts = discover();
+                let hosts = discover(None);
                 let retry = hosts.iter().find(|host| host.address != preferred && equal(&host.fingerprint, &credential.fingerprint));
                 if let Some(host) = retry {
                     preferred = host.address.clone();
@@ -1156,6 +1226,99 @@ mod tests {
         assert!(!sensor_changed, "keypad-only credentials cannot send motion");
         drop(tablet);
         join.join().unwrap();
+    }
+
+    #[test]
+    fn seeking_hints_expire_and_do_not_create_approval_requests() {
+        let host = fixture();
+        let ip = Ipv4Addr::new(192, 168, 1, 7);
+        remember_seeker(&host, ip, " Wall tablet ");
+        assert_eq!(host.display().seeking[0].name, "Wall tablet");
+        assert!(host.display().pending.is_empty());
+        assert!(host.display().devices.is_empty());
+        host.state().seeking.get_mut(&ip).unwrap().seen -= SEEK_TIME;
+        assert!(host.display().seeking.is_empty());
+    }
+
+    #[test]
+    fn interrupted_approval_resumes_without_reusing_the_pin() {
+        let host = fixture();
+        let saved = identity();
+        let fingerprint = pin(&saved.cert);
+        let tls = server_tls(&saved).unwrap();
+        {
+            let mut state = host.state();
+            state.identity = Some(saved);
+            state.fingerprint = fingerprint.clone();
+        }
+        host.invite();
+        let code = host.display().invite.unwrap().0;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, _) = mpsc::channel();
+        let server = host.clone();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..7 {
+                let (stream, _) = listener.accept().unwrap();
+                let _ = serve(stream, Ipv4Addr::LOCALHOST, tls.clone(), &server, tx.clone());
+            }
+        });
+        let proof = |code: &str| {
+            let mut wire = connect_to(address, &fingerprint).unwrap();
+            let client = SrpClient::<Sha256>::new(&G_2048);
+            let a = random_bytes::<32>().unwrap();
+            send(wire.get_mut(), &Request::PairStart { public: util::hex_encode(&client.compute_public_ephemeral(&a)) }).unwrap();
+            let Incoming::PairChallenge { public, salt } = receive(&mut wire).unwrap() else { panic!("missing challenge"); };
+            let exchange = client.process_reply(&a, &pairing_identity(&fingerprint), code.as_bytes(),
+                &util::hex_decode(&salt).unwrap(), &srp_public(&public).unwrap()).unwrap();
+            send(wire.get_mut(), &Request::PairProof {
+                proof: util::hex_encode(exchange.proof()), name: "Test tablet".into(), camera: false,
+            }).unwrap();
+            let verified = receive(&mut wire).unwrap();
+            if let Incoming::PairVerified { proof, .. } = &verified {
+                exchange.verify_server(&util::hex_decode(proof).unwrap()).unwrap();
+            }
+            (wire, verified)
+        };
+        let wrong_code = if code == "987654" { "123456" } else { "987654" };
+        assert!(matches!(proof(wrong_code).1, Incoming::Error { message } if message.contains("incorrect")));
+        let (mut original, Incoming::PairVerified { ticket: Some(ticket), .. }) = proof(&code) else {
+            panic!("missing verified request");
+        };
+        send(original.get_mut(), &Request::Wait).unwrap();
+        assert!(matches!(receive(&mut original).unwrap(), Incoming::Pending));
+        drop(original);
+        assert_eq!(host.display().pending.len(), 1);
+        assert!(host.display().invite.is_none());
+
+        let resume = |ticket: &str| {
+            let mut wire = connect_to(address, &fingerprint).unwrap();
+            send(wire.get_mut(), &Request::Resume { ticket: ticket.into() }).unwrap();
+            receive::<Incoming, _>(&mut wire).unwrap()
+        };
+        assert!(matches!(resume(&secret(16).unwrap()), Incoming::Error { .. }));
+        assert!(matches!(resume(&ticket), Incoming::Pending));
+
+        // Set the decision in memory so this test cannot write to the user's existing host configuration.
+        let token = secret(32).unwrap();
+        let device = secret(16).unwrap();
+        {
+            let mut state = host.state();
+            state.identity.as_mut().unwrap().devices.push(Trusted {
+                id: device.clone(), name: "Test tablet".into(), proof: util::sha256_hex(token.as_bytes()),
+                camera: false, zone: 0, model: None,
+            });
+            state.joins.get_mut(&ticket).unwrap().decision = Decision::Approved(Credential {
+                fingerprint: fingerprint.clone(), device: device.clone(), token: token.clone(),
+            });
+        }
+        assert!(matches!(resume(&ticket), Incoming::Joined { device: d, token: t, .. } if d == device && t == token));
+        let mut wire = connect_to(address, &fingerprint).unwrap();
+        send(wire.get_mut(), &Request::Login { device, token }).unwrap();
+        assert!(matches!(receive(&mut wire).unwrap(), Incoming::Ready));
+        drop(wire);
+        assert!(matches!(resume(&ticket), Incoming::Error { .. }));
+        worker.join().unwrap();
     }
 
     #[test]

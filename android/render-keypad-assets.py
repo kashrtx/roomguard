@@ -10,6 +10,7 @@ from PIL import Image, ImageChops
 
 parser = argparse.ArgumentParser()
 parser.add_argument("renders", type=Path, help="output of roomguard --export-keypads")
+parser.add_argument("--theme", choices=("wall-day", "wall-night"), help="theme used for this export")
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 out = root / "keypad-art"
@@ -20,6 +21,8 @@ for model_index, model in enumerate(models):
     for door in range(2):
         stage = model_index * 4 + door * 2
         variant = model + (".open" if door == 0 else ".closed")
+        if args.theme:
+            variant = args.theme + "." + variant
         metadata = json.loads((args.renders / f"panel-{stage:02}.json").read_text())
         base = Image.open(args.renders / f"panel-{stage:02}.png").convert("RGB")
         on = Image.open(args.renders / f"panel-{stage + 1:02}.png").convert("RGB")
@@ -56,6 +59,8 @@ for model_index, model in enumerate(models):
         data = {"size": [right - x, bottom - y], "scale": metadata["scale"], "face": shift(metadata["face"]),
                 "lcd": shift(metadata["lcd"]) if metadata["lcd"] else None, "lights": rects,
                 "keys": [[key, shift(rect)] for key, rect in metadata["keys"]]}
+        if args.theme and metadata.get("controls"):
+            data["controls"] = shift(metadata["controls"])
         count = {"Pc1550": (15, 0), "Pc1832": (22, 0), "Vista20p": (16, 4)}[model][door]
         assert len(data["keys"]) == count, (model, door, data["keys"])
         (out / f"{variant}.json").write_text(json.dumps(data, separators=(",", ":")) + "\n")

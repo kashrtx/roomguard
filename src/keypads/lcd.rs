@@ -119,7 +119,8 @@ pub fn draw(
 ) -> bool {
     let anim = input.door_anim_5500.clamp(0.0, 1.0);
     let ease = anim * anim * (3.0 - 2.0 * anim);
-    let door_projection = (-(ease * PI).cos()).max(0.0) * COVER_H;
+    let face_only = input.geometry.as_ref().is_some_and(|g| g.face_only);
+    let door_projection = if face_only { 0.0 } else { (-(ease * PI).cos()).max(0.0) * COVER_H };
     let bounds = Rect::from_min_max(
         Pos2::new(BX, BY),
         Pos2::new(BX + BW, (HINGE_Y + door_projection).max(BY + BH)),
@@ -390,7 +391,7 @@ pub fn draw(
     draw_hinge(&p, &xf, l);
 
     // 8. Working Bottom-Hinged Flip Cover (UP = Close, DOWN = Open)
-    draw_flip_cover(ui, &p, &xf, ease, l)
+    !face_only && draw_flip_cover(ui, &p, &xf, ease, l)
 }
 
 fn draw_hinge(p: &Painter, xf: &Xf, l: f32) {

@@ -261,6 +261,16 @@ impl SettingsView {
                 ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).monospace().size(32.0).strong());
                 ui.label(theme::muted("Enter these six digits on the other keypad, then approve it here."));
             }
+            if !display.seeking.is_empty() {
+                section(ui, "Looking for a host");
+                for seeker in &display.seeking {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&seeker.name).strong());
+                        ui.label(theme::muted(seeker.address.to_string()));
+                    });
+                }
+                ui.label(theme::muted("Share the pairing code with the keypad you recognize, then approve its request here."));
+            }
             for join in display.pending {
                 ui.push_id(&join.id, |ui| {
                     ui.group(|ui| {

@@ -3,6 +3,7 @@
 import re
 import subprocess
 import sys
+import struct
 import time
 import xml.etree.ElementTree as ET
 
@@ -28,11 +29,47 @@ def find(label, exact=True):
     raise AssertionError("Missing on-screen control: " + label)
 
 
-def press(label):
-    control = find(label)
+def center(control):
     x, y, right, bottom = map(int, re.findall(r"\d+", control.get("bounds")))
     assert right > x and bottom > y
-    adb("shell", "input", "tap", str((x + right) // 2), str((y + bottom) // 2))
+    return str((x + right) // 2), str((y + bottom) // 2)
+
+
+def press(label):
+    adb("shell", "input", "tap", *center(find(label)))
+
+
+def press_scrolling(label):
+    for _ in range(12):
+        ui = elements()
+        for node in ui:
+            if label in (node.get("text"), node.get("content-desc")):
+                adb("shell", "input", "tap", *center(node))
+                return
+        scroll = next(node for node in ui if node.get("scrollable") == "true")
+        x, y, right, bottom = map(int, re.findall(r"\d+", scroll.get("bounds")))
+        mid = str((x + right) // 2)
+        adb("shell", "input", "swipe", mid, str(bottom - 10), mid, str(y + 15), "250")
+    raise AssertionError("Missing settings control: " + label)
+
+
+def hold(label):
+    x, y = center(find(label))
+    adb("shell", "input", "swipe", x, y, x, y, "750")
+
+
+def raw_display():
+    raw = adb("exec-out", "screencap")
+    width, height, pixel_format = struct.unpack_from("<III", raw)
+    assert pixel_format in (1, 2), pixel_format
+    pixels = raw[-width * height * 4:]
+    return width, height, pixels
+
+
+def black_screen():
+    width, height, pixels = raw_display()
+    return not any(pixels[channel::4].strip(b"\0") for channel in range(3))
+
 
 
 def rapid(labels):
@@ -81,7 +118,7 @@ press("Zones")
 find("Practice zones")
 press("Close")
 press("Settings")
-press("Join a RoomGuard host")
+press_scrolling("Join a RoomGuard host")
 find("Six-digit pairing code")
 press("Close")
 rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "2 Away"))
@@ -89,3 +126,53 @@ find("Exit delay", exact=False)
 rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "1 Off"))
 find("Ready to arm", exact=False)
 print("Landscape, all three desktop-art keypads, cover masking, the zone drawer, short-code dialog, and native code entry passed.")
+
+# Wall mode starts with an open panel at natural proportions and temporary controls.
+press("Settings")
+press_scrolling("Wall Keypad mode")
+press("Got it")
+press("Done")
+find("1 Off")
+assert not any(node.get("text") in ("Zones", "Settings", "Voice") for node in elements())
+hold("Wall keypad controls")
+press("LED")
+find("1")
+check_screenshot("roomguard-android-wall-led")
+hold("Wall keypad controls")
+press("LCD")
+find("Left")
+check_screenshot("roomguard-android-wall-lcd")
+hold("Wall keypad controls")
+press("Voice")
+find("1 Off")
+hold("Wall keypad controls")
+press("Settings")
+press_scrolling("Lighting · Auto")
+press("Night")
+press("Done")
+check_screenshot("roomguard-android-wall-night")
+width, height, pixels = raw_display()
+assert pixels[:3] == bytes(3), "Outside the panel must be pitch black"
+assert not black_screen(), "The keypad should be visible after using Settings"
+
+# Verify the transient chrome goes away while the panel stays visible.
+adb("shell", "input", "keyevent", "4")
+find("Settings")
+time.sleep(9)
+assert not any(node.get("text") == "Settings" for node in elements())
+find("1 Off")
+hold("Wall keypad controls")
+press("Settings")
+press_scrolling("Black screen · 2 minutes")
+press("15 seconds")
+press("Done")
+fire = center(find("Fire"))
+find("Wake keypad")
+assert black_screen(), "Idle mode must leave the whole display black"
+# Wake with a hold where the Fire key was. The gesture must never activate it.
+adb("shell", "input", "swipe", *fire, *fire, "2300")
+find("1 Off")
+hold("Wall keypad controls")
+find("Ready to arm", exact=False)
+assert not black_screen()
+print("Wall mode fills the screen with all three desktop faces, hides controls, dims the face, blanks to black, and safely consumes the first wake gesture.")

@@ -19,6 +19,8 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -31,6 +33,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
@@ -48,12 +51,19 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private FrameLayout root, shade;
     private LinearLayout body, drawerRows, header;
     private KeypadSurface keypad;
+    private WallDisplay wall;
+    private View blackout;
+    private boolean wallDark, black, consumeWakeGesture, consumeWakeBack;
+    private float appliedBrightness = -1f;
+    private final ArrayList<AlertDialog> dialogs = new ArrayList<>();
     private TextView status, footer;
     private Button cover;
     private final Button[] selectors = new Button[3];
     private final String[] models = {"Pc1550", "Pc1832", "Vista20p"};
     private Typeface regular, semibold;
     private TextView pairingNotice;
+    private Runnable joinScan;
+    private String lastPairingMessage;
     private JSONObject display = new JSONObject();
     private String shownModel = "", zoneSignature = "";
     private long audioEvent = -1, remoteAudio, downAt, saveAt;
@@ -76,6 +86,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         preferences = getSharedPreferences("keypad", MODE_PRIVATE);
         regular = Typeface.createFromAsset(getAssets(), "Inter-Regular.otf");
         semibold = Typeface.createFromAsset(getAssets(), "Inter-SemiBold.otf");
+        wall = new WallDisplay(this, preferences);
         coverOpen = preferences.getBoolean("coverOpen", true);
         fullCover = preferences.getBoolean("fullCover", false);
         practice = new LocalPanel(preferences);
@@ -89,11 +100,19 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     @Override public void onStart() {
         super.onStart();
         resumed = true;
+        wall.interact();
+        wall.refreshSensor(true);
+        immersive();
         if (!practiceMode) lan.start();
+        if (joinScan != null) ui.post(joinScan);
         paint();
     }
     @Override public void onStop() {
         resumed = false;
+        wall.refreshSensor(false);
+        consumeWakeGesture = false;
+        consumeWakeBack = false;
+        if (joinScan != null) ui.removeCallbacks(joinScan);
         ui.removeCallbacks(clock);
         refreshQueued = false;
         lan.stop();
@@ -109,6 +128,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         super.onStop();
     }
     @Override public void onDestroy() {
+        for (AlertDialog dialog : new ArrayList<>(dialogs)) dialog.dismiss();
         lan.dispose();
         audio.close();
         PanelCore.destroy(remoteAudio);
@@ -128,13 +148,63 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
     @Override public void onBackPressed() {
         if (shade != null) closeZones();
-        else super.onBackPressed();
+        else if (wall.enabled()) {
+            if (black) wakeWall();
+            else if (wall.menu(SystemClock.uptimeMillis())) {
+                wall.hideMenu();
+                paint();
+            } else revealControls();
+        } else super.onBackPressed();
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (wall != null && wall.enabled() && action == MotionEvent.ACTION_DOWN) {
+            consumeWakeGesture = black;
+            if (black) wakeWall();
+        }
+        if (consumeWakeGesture) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) consumeWakeGesture = false;
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (black && event.getAction() == KeyEvent.ACTION_DOWN) {
+                consumeWakeBack = true;
+                wakeWall();
+            }
+            if (consumeWakeBack) {
+                if (event.getAction() == KeyEvent.ACTION_UP) consumeWakeBack = false;
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        if (wall != null) wall.interact();
+    }
+
+    private void wakeWall() {
+        wall.interact();
+        wall.hideMenu();
+        paint();
+    }
+
+    private void revealControls() {
+        if (!wall.enabled()) return;
+        wall.reveal();
+        paint();
     }
 
     private void immersive() {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
             | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-        if (preferences.getBoolean("keepScreen", false)) {
+        if (wall.enabled() || preferences.getBoolean("keepScreen", false)) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -170,17 +240,86 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         header.addView(cover);
         header.addView(action("Zones", this::openZones));
         header.addView(action("Settings", this::settings));
-        body.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        keypad = new KeypadSurface(this, this::key);
+        keypad = new KeypadSurface(this, this::key, this::revealControls, this::showDialog);
         body.addView(keypad, new LinearLayout.LayoutParams(-1, 0, 1));
         footer = text("", 12, 0xffdddcd6);
         footer.setGravity(Gravity.CENTER);
         footer.setMaxLines(1);
         footer.setEllipsize(android.text.TextUtils.TruncateAt.END);
         footer.setPadding(dp(6), dp(3), dp(6), dp(3));
-        body.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+        footer.setBackgroundColor(0xff171a1b);
         root.addView(body, new FrameLayout.LayoutParams(-1, -1));
+        blackout = new View(this);
+        blackout.setBackgroundColor(0xff000000);
+        blackout.setContentDescription("Wake keypad");
+        blackout.setFocusable(true);
+        blackout.setOnClickListener(view -> wakeWall());
+        blackout.setVisibility(View.GONE);
+        configureWallLayout();
         setContentView(root);
+    }
+
+    private void configureWallLayout() {
+        if (header.getParent() != null) ((android.view.ViewGroup) header.getParent()).removeView(header);
+        if (footer.getParent() != null) ((android.view.ViewGroup) footer.getParent()).removeView(footer);
+        root.removeView(blackout);
+        if (wall.enabled()) {
+            root.addView(header, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+            root.addView(footer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            root.addView(blackout, new FrameLayout.LayoutParams(-1, -1));
+            header.setVisibility(View.GONE);
+            footer.setVisibility(View.GONE);
+        } else {
+            body.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
+            body.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+            header.setVisibility(View.VISIBLE);
+            footer.setVisibility(View.VISIBLE);
+        }
+        root.setBackgroundColor(wall.enabled() ? 0xff000000 : BACK);
+    }
+
+    private void paintWall(boolean hasLivePanel) {
+        if (hasLivePanel) wall.status(display.optString("status"));
+        long now = SystemClock.uptimeMillis();
+        boolean enabled = wall.enabled();
+        pruneDialogs();
+        boolean keyHeld = keypad.isHeld();
+        boolean sleep = enabled && wall.black(now) && !keyHeld;
+        if (sleep && !black) {
+            wall.hideMenu();
+            closeZones();
+            for (AlertDialog dialog : new ArrayList<>(dialogs)) if (dialog.isShowing()) dialog.dismiss();
+        }
+        black = sleep;
+        boolean showMenu = !enabled || (!black && wall.menu(now));
+        header.setVisibility(showMenu ? View.VISIBLE : View.GONE);
+        footer.setVisibility(showMenu ? View.VISIBLE : View.GONE);
+        keypad.setVisibility(black ? View.INVISIBLE : View.VISIBLE);
+        blackout.setVisibility(black ? View.VISIBLE : View.GONE);
+        if (!keyHeld) wallDark = enabled && wall.night(now);
+        float brightness = !enabled ? -1f : black ? .01f : wall.dim(now) && !keyHeld ? .09f : wallDark ? .24f : -1f;
+        if (appliedBrightness != brightness) {
+            WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            attrs.screenBrightness = brightness;
+            getWindow().setAttributes(attrs);
+            appliedBrightness = brightness;
+        }
+        int[] offset = wall.offset(now, keyHeld || !enabled || shade != null || !dialogs.isEmpty());
+        keypad.setTranslationX(enabled ? offset[0] * dp(5) : 0);
+        keypad.setTranslationY(enabled ? offset[1] * dp(5) : 0);
+    }
+
+    private void pruneDialogs() {
+        for (int i = dialogs.size() - 1; i >= 0; i--) {
+            if (!dialogs.get(i).isShowing()) dialogs.remove(i);
+        }
+    }
+
+    private void showDialog(AlertDialog dialog) {
+        wall.interact();
+        pruneDialogs();
+        dialogs.add(dialog);
+        dialog.show();
     }
 
     private boolean usesHost() { return lan.paired() && !practiceMode; }
@@ -188,7 +327,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private void selectModel(String model) {
         if (usesHost()) {
             if (shownModel.equals(model)) return;
-            new AlertDialog.Builder(this).setTitle(friendly(model))
+            showDialog(new AlertDialog.Builder(this).setTitle(friendly(model))
                 .setMessage("Use this model in practice mode. The network keypad uses the model selected on the host.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Practice", (dialog, which) -> {
                     if (practice.select(model)) {
@@ -198,7 +337,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                     } else {
                         error("Disarm the practice panel before switching models.");
                     }
-                }).show();
+                }).create());
             return;
         }
         if (memoPanel != 0) {
@@ -214,6 +353,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     private void key(int value, boolean pressed, boolean canceled) {
         if (!resumed || lan.pairing()) return;
+        wall.interact();
         if (!usesHost()) {
             if (canceled) practice.resetInput();
             else practice.key(value, pressed);
@@ -261,8 +401,11 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             set(status, lan.pairing() ? "Pairing…" : "Connecting…");
         }
         shownModel = display.optString("model", practice.model());
-        keypad.layoutFor(shownModel, coverOpen, fullCover);
-        keypad.panel(display);
+        paintWall(local || fresh);
+        if (!black) {
+            keypad.layoutFor(shownModel, coverOpen, fullCover, wall.enabled(), wallDark, wall.shift());
+            keypad.panel(display);
+        }
         cover.setContentDescription(coverOpen ? "Close cover" : "Open cover");
         for (int i = 0; i < selectors.length; i++) {
             boolean selected = models[i].equals(shownModel);
@@ -275,7 +418,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         String detail = display.optString("title", lan.message());
         if (deadline >= 0 && (display.optString("status").equals("Entry") || display.optString("status").equals("Exit")))
             detail += " · " + Math.max(0, (deadline - SystemClock.elapsedRealtime() + 999) / 1000) + " s";
-        if (paired && !fresh && state != null) detail = "Last known status · " + detail;
+        if (paired && !fresh && state != null) detail = "Host offline · Last known status · " + detail;
         set(footer, detail);
         boolean siren = preferences.getBoolean("siren", false);
         if (fresh) {
@@ -315,12 +458,15 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             audioStamp = "";
             audioEvent = -1;
         }
-        if (pairingNotice != null) set(pairingNotice, lan.message());
+        if (pairingNotice != null && !lan.message().equals(lastPairingMessage)) {
+            lastPairingMessage = lan.message();
+            set(pairingNotice, lastPairingMessage);
+        }
         updateZones();
         if (!refreshQueued) {
             refreshQueued = true;
             int delay = local ? (held >= 0 || deadline >= 0 ? 45 : 140) : (deadline >= 0 ? 100 : 300);
-            ui.postDelayed(clock, delay);
+            ui.postDelayed(clock, black && deadline < 0 ? 450 : delay);
         }
     }
 
@@ -367,13 +513,13 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         title.addView(text(usesHost() ? "Host zones" : "Practice zones", 20, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
         title.addView(action("Close", this::closeZones));
         drawer.addView(title, new LinearLayout.LayoutParams(-1, -2));
-        ScrollView scroll = new ScrollView(this);
         drawerRows = vertical();
-        scroll.addView(drawerRows);
+        ScrollView scroll = scroll(drawerRows);
         drawer.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(30), dp(360));
         shade.addView(drawer, new FrameLayout.LayoutParams(width, -1, Gravity.RIGHT));
         root.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        wall.interact();
         body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         zoneSignature = "";
         updateZones();
@@ -433,6 +579,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             immersive();
         });
         form.addView(screen);
+        wallSettings(form);
         CheckBox instructions = new CheckBox(this);
         instructions.setText("Show the complete open cover on phones");
         instructions.setChecked(fullCover);
@@ -454,14 +601,90 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             }));
         }
         if (lan.paired()) {
-            form.addView(action("Forget host", () -> new AlertDialog.Builder(this).setTitle("Forget this host?")
+            form.addView(action("Forget host", () -> showDialog(new AlertDialog.Builder(this).setTitle("Forget this host?")
                 .setMessage("You can pair again with a new link code.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, w) -> { dialog.dismiss(); lan.forget(); paint(); }).show()));
+                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, w) -> { dialog.dismiss(); lan.forget(); paint(); }).create())));
         }
         if (!usesHost() && !practice.active()) {
             form.addView(action("Configure practice zones and master code", () -> { dialog.dismiss(); configurePractice(); }));
         }
-        dialog.show();
+        showDialog(dialog);
+    }
+
+    private void wallSettings(LinearLayout form) {
+        CheckBox mode = new CheckBox(this);
+        mode.setText("Wall Keypad mode");
+        mode.setChecked(wall.enabled());
+        form.addView(mode);
+        LinearLayout options = vertical();
+        options.setVisibility(wall.enabled() ? View.VISIBLE : View.GONE);
+        form.addView(options);
+        mode.setOnCheckedChangeListener((box, on) -> {
+            preferences.edit().putBoolean("wallDisplay", on).apply();
+            wall.interact();
+            wall.hideMenu();
+            wall.refreshSensor(resumed);
+            options.setVisibility(on ? View.VISIBLE : View.GONE);
+            configureWallLayout();
+            immersive();
+            paint();
+            if (on && !preferences.getBoolean("wallHintSeen", false)) {
+                preferences.edit().putBoolean("wallHintSeen", true).apply();
+                showDialog(new AlertDialog.Builder(this).setTitle("Wall Keypad controls")
+                    .setMessage("Press and hold the keypad display or indicator lights, or press Android Back, to show the controls. Tap a black screen once to wake the keypad.")
+                    .setPositiveButton("Got it", null).create());
+            }
+        });
+        options.addView(text("Hold the display or indicator lights for controls. A tap wakes the black screen.",
+            14, 0xff39444a));
+        CheckBox shift = new CheckBox(this);
+        shift.setText("Shift keypad slightly while idle");
+        shift.setChecked(wall.shift());
+        shift.setOnCheckedChangeListener((box, on) -> {
+            preferences.edit().putBoolean("wallShift", on).apply();
+            wall.interact();
+            paint();
+        });
+        options.addView(shift);
+        Button lighting = action("Lighting · " + lightingLabel(), () -> {
+            String[] values = {"auto", "day", "night"};
+            String[] labels = {"Auto", "Day", "Night"};
+            int current = java.util.Arrays.asList(values).indexOf(wall.lighting());
+            showDialog(new AlertDialog.Builder(this).setTitle("Keypad lighting").setSingleChoiceItems(labels, current, (d, which) -> {
+                preferences.edit().putString("wallLighting", values[which]).apply();
+                wall.refreshSensor(resumed);
+                ((Button) options.findViewWithTag("lighting")).setText("Lighting · " + labels[which]);
+                wall.interact();
+                d.dismiss();
+                paint();
+            }).create());
+        });
+        lighting.setTag("lighting");
+        options.addView(lighting);
+        options.addView(text("Auto uses room light, with night lighting from 8 PM to 8 AM when light readings are unavailable.",
+            13, 0xff39444a));
+        Button timeout = action("Black screen · " + timeoutLabel(), () -> {
+            int[] values = {15, 120, 300};
+            String[] labels = {"15 seconds", "2 minutes", "5 minutes"};
+            int current = wall.blackSeconds() == 15 ? 0 : wall.blackSeconds() == 300 ? 2 : 1;
+            showDialog(new AlertDialog.Builder(this).setTitle("Black screen after").setSingleChoiceItems(labels, current, (d, which) -> {
+                preferences.edit().putInt("wallBlackSeconds", values[which]).apply();
+                ((Button) options.findViewWithTag("timeout")).setText("Black screen · " + labels[which]);
+                wall.interact();
+                d.dismiss();
+                paint();
+            }).create());
+        });
+        timeout.setTag("timeout");
+        options.addView(timeout);
+    }
+
+    private String lightingLabel() {
+        return wall.lighting().equals("day") ? "Day" : wall.lighting().equals("night") ? "Night" : "Auto";
+    }
+
+    private String timeoutLabel() {
+        return wall.blackSeconds() == 15 ? "15 seconds" : wall.blackSeconds() == 300 ? "5 minutes" : "2 minutes";
     }
 
     private void join() {
@@ -475,7 +698,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         pin.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE);
         address.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         form.addView(text("On the PC, open Settings → Network and generate a pairing code.", 14, 0xff39444a));
-        form.addView(action("Find hosts", () -> lan.discover(hosts -> chooseHost(hosts, address))));
+        form.addView(action("Find hosts", () -> {
+            if (!lan.pairing()) lan.discover(name.getText().toString(), hosts -> chooseHost(hosts, address));
+        }));
         form.addView(address);
         form.addView(pin);
         form.addView(name);
@@ -483,23 +708,36 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         form.addView(pairingNotice);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Join RoomGuard").setView(scroll(form))
             .setNegativeButton("Close", null).setPositiveButton("Request approval", null).create();
+        lastPairingMessage = lan.message();
+        final boolean[] submitted = {false};
+        Runnable scan = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing() || !resumed) return;
+                if (!lan.pairing()) lan.discover(name.getText().toString(), hosts -> {
+                    if (!dialog.isShowing() || !resumed || lan.pairing() || pairingNotice == null) return;
+                    if (address.getText().length() == 0 && hosts.size() == 1) {
+                        address.setText(hosts.get(0).address);
+                        if (!submitted[0]) {
+                            set(pairingNotice, "Found " + hosts.get(0).name + ". Enter the six digits from that host.");
+                            pin.requestFocus();
+                        }
+                    } else if (!submitted[0] && address.getText().length() == 0) {
+                        set(pairingNotice, hosts.isEmpty() ? "No host found. You can enter the host’s IPv4 address."
+                            : "Several hosts found. Tap Find hosts to choose yours.");
+                    }
+                });
+                ui.postDelayed(this, 6000);
+            }
+        };
+        joinScan = scan;
         dialog.setOnDismissListener(d -> {
+            ui.removeCallbacks(scan);
+            joinScan = null;
             pairingNotice = null;
             lan.cancelJoin();
         });
-        dialog.show();
-        lan.discover(hosts -> {
-            if (!address.isAttachedToWindow() || pairingNotice == null) return;
-            if (address.getText().length() == 0 && hosts.size() == 1) {
-                address.setText(hosts.get(0).address);
-                pairingNotice.setText("Found " + hosts.get(0).name + ". Enter the six digits from that PC.");
-                pin.requestFocus();
-            } else if (hosts.isEmpty()) {
-                pairingNotice.setText("No host found. Enter the IPv4 address shown on the PC.");
-            } else {
-                pairingNotice.setText("Select your host, then enter its six-digit code.");
-            }
-        });
+        showDialog(dialog);
+        scan.run();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             if (lan.pairing()) return;
             if (address.getText().length() == 0 || pin.getText().length() != 6) {
@@ -507,6 +745,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 return;
             }
             practiceMode = false;
+            submitted[0] = true;
+            ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(pin.getWindowToken(), 0);
             preferences.edit().putString("deviceName", name.getText().toString()).apply();
             lan.pair(address.getText().toString(), pin.getText().toString(), name.getText().toString());
             paint();
@@ -526,7 +767,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         }
         String[] choices = new String[hosts.size()];
         for (int i = 0; i < choices.length; i++) choices[i] = hosts.get(i).toString();
-        new AlertDialog.Builder(this).setTitle("Hosts on this network").setItems(choices, (d, n) -> address.setText(hosts.get(n).address)).show();
+        showDialog(new AlertDialog.Builder(this).setTitle("Hosts on this network").setItems(choices, (d, n) -> address.setText(hosts.get(n).address)).create());
     }
 
     private void configurePractice() {
@@ -538,7 +779,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             zone[i] = field("Zone " + (i+1), practice.label(i), 32, false);
             form.addView(zone[i]);
         }
-        new AlertDialog.Builder(this).setTitle("Practice panel").setView(scroll(form)).setNegativeButton("Cancel", null)
+        showDialog(new AlertDialog.Builder(this).setTitle("Practice panel").setView(scroll(form)).setNegativeButton("Cancel", null)
             .setPositiveButton("Save", (d, which) -> {
                 SharedPreferences.Editor save = preferences.edit();
                 for (int i = 0; i < zone.length; i++) {
@@ -548,7 +789,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 save.apply();
                 practice.configure();
                 paint();
-            }).show();
+            }).create());
     }
 
     private void changeCode() {
@@ -557,19 +798,29 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         EditText next = field("New master code", "", 6, true);
         form.addView(previous);
         form.addView(next);
-        new AlertDialog.Builder(this).setTitle("Change practice PIN").setView(form).setNegativeButton("Cancel", null)
+        showDialog(new AlertDialog.Builder(this).setTitle("Change practice PIN").setView(form).setNegativeButton("Cancel", null)
             .setPositiveButton("Save", (d, w) -> {
                 try {
                     practice.changeCode(previous.getText().toString(), next.getText().toString());
                 } catch (Exception error) {
                     error(error.getMessage());
                 }
-            }).show();
+            }).create());
     }
 
     @Override public void changed() { paint(); }
+    @Override public void joined() {
+        if (pairingNotice != null) {
+            for (AlertDialog dialog : new ArrayList<>(dialogs)) if (dialog.isShowing()) dialog.dismiss();
+        }
+        paint();
+    }
     @Override public void error(String message) {
-        if (!isFinishing() && resumed) new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show();
+        if (pairingNotice != null) {
+            set(pairingNotice, message);
+        } else if (!isFinishing() && resumed) {
+            showDialog(new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).create());
+        }
     }
     private String friendly(String model) {
         if (model.equals("Vista20p")) return "Vista voice keypad";
@@ -591,7 +842,16 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         return layout;
     }
     private ScrollView scroll(View view) {
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = new ScrollView(this) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                wall.interact();
+                return super.dispatchTouchEvent(event);
+            }
+            @Override public boolean dispatchKeyEvent(KeyEvent event) {
+                wall.interact();
+                return super.dispatchKeyEvent(event);
+            }
+        };
         scroll.addView(view);
         return scroll;
     }

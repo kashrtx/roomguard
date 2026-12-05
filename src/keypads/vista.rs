@@ -42,7 +42,8 @@ pub fn draw(
     t: f64,
 ) -> bool {
     let open = input.door_anim_6160.clamp(0.0, 1.0);
-    let door_projection = (-(open * std::f32::consts::PI).cos()).max(0.0) * COVER_H;
+    let face_only = input.geometry.as_ref().is_some_and(|g| g.face_only);
+    let door_projection = if face_only { 0.0 } else { (-(open * std::f32::consts::PI).cos()).max(0.0) * COVER_H };
     let bounds = Rect::from_min_max(
         Pos2::new(BX, BY),
         Pos2::new(BX + BW, HINGE_Y + door_projection),
@@ -216,7 +217,7 @@ pub fn draw(
     );
 
     // 9. Bottom-hinged flip cover (0.0 = UP closed with A-D cutout, 1.0 = DOWN open with instructions)
-    if draw_flip_cover(ui, &p, &xf, open, l) {
+    if !face_only && draw_flip_cover(ui, &p, &xf, open, l) {
         toggled = true;
     }
 

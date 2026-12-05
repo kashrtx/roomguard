@@ -6,8 +6,8 @@ Use one desktop as your RoomGuard host. All paired keypads use that host's activ
 
 1. On the desktop that will stay powered on, open **Settings → Network**, select **Host**, enter a device name, and apply and restart.
 2. Open **Settings → Network → Generate pairing code**. The six digits expire after three minutes or five attempts and can approve one device.
-3. Join from the other device and approve the matching device name and local address. This also shows whether the device requested camera sharing. You can revoke access from the same screen.
-4. If your firewall asks, allow RoomGuard on your private network. Discovery uses IPv4 UDP port 37854 and encrypted keypad traffic uses TCP port 37855. Keep both ports on the LAN.
+3. Open the join screen on the other device. Keypads currently sending discovery requests appear under **Looking for a host**. Enter the code on the keypad, then approve the matching name and local address after it requests approval. The request also shows whether the device wants to share its camera. You can revoke access under **Approved devices**.
+4. If Windows Firewall asks, allow RoomGuard on **Private networks**. If discovery is missing, enter the desktop IPv4 address listed in Network settings. Both devices must be able to reach each other, so a guest Wi-Fi network with client isolation can block pairing even with a manual address. Discovery uses IPv4 UDP port 37854 and encrypted keypad traffic uses TCP port 37855. Keep both ports on the LAN.
 
 ## Join from another device
 
@@ -16,6 +16,14 @@ Use one desktop as your RoomGuard host. All paired keypads use that host's activ
 - In Android practice mode, **LED**, **LCD**, and **Voice** select the exact desktop faces and shared panel firmware. Installer programming and timing use the original keypad commands in practice mode. A paired keypad takes its model from the host. Real sensor and Home Assistant settings are on the desktop host.
 
 On a network keypad, PC1550 and PC1832 use the host code to arm or disarm. VISTA uses the code followed by **OFF**, **AWAY**, **STAY**, **MAX**, **INSTANT**, or **CHIME**. Emergency keys require a hold and release. The **Zones** drawer or sidebar shows faults and bypassed zones. Use the host keypad for installer menus, user codes, and zone configuration.
+
+## Mount an Android keypad
+
+Open **Settings → Wall Keypad mode**. The display shows the keypad by itself on a pure black background. Hold the LCD or indicator lights, or press Android Back, to open the temporary controls for models, cover, zones, and settings. In practice mode you can switch between the three faces. A paired device uses the host's active model.
+
+- **Lighting** offers Day, Night, or Auto. Auto uses the tablet's ambient light sensor when it supplies a usable reading. Otherwise it uses Night from 8 PM to 8 AM local time.
+- **Black screen** defaults to two minutes. The display first dims, then goes completely black while keypad sounds and host sync continue. Tap once to wake. Entry delay or a new alarm also wakes the display.
+- **Shift keypad slightly while idle** moves the panel and its touch targets together. The shift and black timeout reduce how long the same pixels stay lit. Display wear still depends on the hardware and brightness.
 
 ## Add a satellite webcam
 
@@ -26,10 +34,12 @@ On a network keypad, PC1550 and PC1832 use the host code to arm or disarm. VISTA
 
 ## How the connection works
 
-The keypad proves the six-digit code through SRP without transmitting the code. It also verifies that the host knows the code before trusting the host’s TLS certificate. The host uses a temporary, single-use invitation. Discovery advertises the host name and address. Approving issues a separate credential to each device. A device’s credentials can be revoked without changing the alarm PIN. Devices use the host’s countdown deadline and clear unsent input on disconnect.
+The keypad proves the six-digit code through SRP without transmitting the code. It also verifies that the host knows the code before trusting the host’s TLS certificate. The host uses a temporary, single-use invitation. Discovery shows host and seeker names with local addresses. These announcements are only hints. Approving issues a separate credential to each device. Updated keypads can resume a verified approval briefly after a network interruption. If a code has expired, been used, or exhausted its attempts, generate a fresh one. A device’s credentials can be revoked without changing the alarm PIN. Devices use the host’s countdown deadline and clear unsent input on disconnect.
 
 The first release uses one designated host. If it goes offline, the other keypads show their last known state and do not take over. Home Assistant and its watchdog can run on a separate device if you want a missed-check-in alert.
 
 ## Build Android
 
 Install Android SDK platform 35, build-tools 35.0.0, and NDK 27.2.12479018. Install the Rust targets with `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`. Run `android/build-apk.sh` with `ANDROID_HOME` pointing to your SDK. To create a distributable APK, provide the same release keystore on each version through `ROOMGUARD_ANDROID_KEYSTORE` and `ROOMGUARD_ANDROID_PASS_FILE`. The signing alias is `roomguard`. Keep your signing key separate from the repository. Before tagging a GitHub release, put the signed APK at the root of the dedicated `release-assets/<version>` branch. CI verifies its signer, version and runtime behavior before publishing. To refresh the mobile artwork from the desktop painters, run `roomguard --export-keypads <folder>` and then `python3 android/render-keypad-assets.py <folder>`.
+
+For the black wall variants, run the desktop export with `ROOMGUARD_KEYPAD_EXPORT=wall-day` or `ROOMGUARD_KEYPAD_EXPORT=wall-night`, then pass the same value with `--theme` to `android/render-keypad-assets.py`.

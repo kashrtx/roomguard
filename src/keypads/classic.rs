@@ -42,7 +42,8 @@ pub fn draw(
 ) -> bool {
     let anim = input.door_anim_1550.clamp(0.0, 1.0);
     let ease = anim * anim * (3.0 - 2.0 * anim);
-    let door_projection = ((ease * PI).cos() * (KP_W + 2.0)).min(0.0);
+    let face_only = input.geometry.as_ref().is_some_and(|g| g.face_only);
+    let door_projection = if face_only { 0.0 } else { ((ease * PI).cos() * (KP_W + 2.0)).min(0.0) };
     let bounds = Rect::from_min_max(
         Pos2::new(BX + door_projection, BY),
         Pos2::new(LED_X + LED_W, BY + LED_H + 3.0),
@@ -50,6 +51,7 @@ pub fn draw(
     let xf = Xf::fit(area, bounds, 16.0);
     if let Some(g) = input.geometry.as_mut() {
         let face = bounds;
+        g.controls(xf.r(LED_X + 8.0, BY + 6.0, LED_W - 19.0, LED_H - 52.0));
         g.panel(Rect::from_min_max(xf.p(bounds.min.x, bounds.min.y), xf.p(bounds.max.x, bounds.max.y)),
             Rect::from_min_max(xf.p(face.min.x, face.min.y), xf.p(face.max.x, face.max.y)), xf);
     }
@@ -161,7 +163,7 @@ pub fn draw(
     draw_led_module(&p, &xf, view, l, t, input.geometry.as_mut());
 
     // 4. Hinged working cover: swings LEFT (open, anim=1) and RIGHT (close, anim=0)
-    draw_side_cover(ui, &p, &xf, ease, l)
+    !face_only && draw_side_cover(ui, &p, &xf, ease, l)
 }
 
 fn draw_led_module(p: &Painter, xf: &Xf, view: &View, l: f32, t: f64, mut geometry: Option<&mut super::export::Geometry>) {
