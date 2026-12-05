@@ -1,0 +1,61 @@
+name: Check Android LAN with the release builds
+
+on:
+  push:
+    branches: [release-assets/2.4.0-beta.2]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  android-lan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Install headless desktop test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xclip xdotool tesseract-ocr imagemagick python3-pil libasound2t64
+      - name: Wait for the Linux release artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47522330489/jobs" \
+              --jq '.jobs[] | select(.name=="Build Linux") | (.conclusion // .status)')
+            if [[ "$job" == 'success' ]]; then break; fi
+            if [[ "$job" == 'failure' || "$job" == 'cancelled' ]]; then exit 1; fi
+            sleep 30
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47522330489
+          github-token: ${{ github.token }}
+          name: roomguard-linux-x86_64
+          path: linux-release
+      - name: Enable emulator acceleration
+        run: |
+          chmod +x linux-release/roomguard-linux-x86_64
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 android-lan-smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-lan-check
+          path: qa-results/
+          if-no-files-found: ignore
