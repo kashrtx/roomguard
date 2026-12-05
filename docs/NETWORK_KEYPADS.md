@@ -17,6 +17,8 @@ Use one desktop as your RoomGuard host. All paired keypads use that host's activ
 
 On a network keypad, PC1550 and PC1832 use the host code to arm or disarm. VISTA uses the code followed by **OFF**, **AWAY**, **STAY**, **MAX**, **INSTANT**, or **CHIME**. Emergency keys require a hold and release. The **Zones** drawer or sidebar shows faults and bypassed zones. Use the host keypad for installer menus, user codes, and zone configuration.
 
+If an Android keypad finds the host but disconnects during verification on Windows or macOS, check the desktop version under **Settings → About**. Update the desktop host to **2.4.0-beta.4** or newer. Android beta.3 and newer can use the fixed host.
+
 ## Mount an Android keypad
 
 Open **Settings → Wall Keypad mode**. The display shows the keypad by itself on a pure black background. Hold the LCD or indicator lights, or press Android Back, to open the temporary controls for models, cover, zones, and settings. In practice mode you can switch between the three faces. A paired device uses the host's active model.

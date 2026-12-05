@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.util.Log;
 import org.json.JSONObject;
 import org.json.JSONArray;
 
@@ -19,6 +20,7 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
@@ -146,15 +148,19 @@ final class LanClient {
             Wire wire = null;
             try {
                 wire = connect(address, null, id);
-                stage = "prove the pairing code";
+                stage = "open the secure connection";
                 String fingerprint = wire.fingerprint();
                 SrpPairing srp = new SrpPairing();
+                stage = "request the pairing challenge";
                 JSONObject challenge = wire.call(new JSONObject().put("type", "pair_start").put("public", srp.publicKey()));
                 expect(challenge, "pair_challenge", "Update your RoomGuard host for six-digit pairing.");
+                stage = "check the host’s challenge";
                 String proof = srp.proof(code, fingerprint, challenge.getString("public"), challenge.getString("salt"));
+                stage = "send the pairing proof";
                 JSONObject verified = wire.call(new JSONObject().put("type", "pair_proof").put("proof", proof)
                     .put("name", deviceName).put("camera", false));
                 expect(verified, "pair_verified", "Check the pairing code and try again.");
+                stage = "check the host’s proof";
                 srp.verify(verified.getString("proof"));
                 String ticket = verified.optString("ticket");
                 boolean canResume = ticket.matches("[a-f0-9]{32}");
@@ -298,12 +304,16 @@ final class LanClient {
 
     private static String pairingFailure(String stage, Exception error) {
         if (stage.equals("save the pairing")) return "This device couldn't save the pairing. Check its storage and try again.";
-        if (stage.equals("prove the pairing code"))
-            return "The connection ended during verification. Keep both devices on the same network and generate a fresh code.";
-        if (stage.equals("receive approval")) return "Lost the approval connection. Update the host and try with a fresh code.";
-        return error instanceof javax.net.ssl.SSLException
-            ? "The host answered but secure setup failed. Update RoomGuard on both devices."
-            : "Couldn't reach the host. Check its local IP, Wi-Fi, and Windows Firewall access for RoomGuard.";
+        Log.w("RoomGuardLAN", "Pairing stopped while trying to " + stage + " (" + error.getClass().getSimpleName() + ")");
+        if (stage.equals("connect")) {
+            return error instanceof javax.net.ssl.SSLException
+                ? "The host answered but could not open a secure connection. Check the host’s RoomGuard version."
+                : "Couldn't open a connection to the host. Check its address and allow RoomGuard through the host firewall.";
+        }
+        if (stage.equals("check the host’s proof") || stage.equals("check the host’s challenge"))
+            return "RoomGuard could not verify the host’s response. Check the host’s version and generate a fresh code.";
+        String detail = error instanceof SocketTimeoutException ? "The host timed out" : "The connection ended";
+        return detail + " while trying to " + stage + ". On Windows or macOS, update the host to beta.4 or newer.";
     }
 
     private static void closeQuietly(Wire wire) {

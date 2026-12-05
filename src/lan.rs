@@ -549,6 +549,9 @@ fn timeouts(tcp: &TcpStream, duration: Duration) -> io::Result<()> {
 }
 
 fn prepare(tcp: &TcpStream) -> io::Result<()> {
+    // Accepted sockets can inherit the listener's nonblocking mode. Each worker
+    // owns a socket and needs blocking retries bounded by the timeouts below.
+    tcp.set_nonblocking(false)?;
     tcp.set_nodelay(true)?;
     timeouts(tcp, SETUP_TIMEOUT)
 }
@@ -599,6 +602,9 @@ fn send<T: Serialize, S: Write>(stream: &mut S, value: &T) -> io::Result<()> {
 fn receive<T: serde::de::DeserializeOwned, S: BufRead>(stream: &mut S) -> io::Result<T> {
     let mut bytes = Vec::new();
     stream.take((MAX_FRAME + 1) as u64).read_until(b'\n', &mut bytes)?;
+    if bytes.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "The keypad connection closed"));
+    }
     if bytes.len() > MAX_FRAME || bytes.last() != Some(&b'\n') { return Err(invalid("Incomplete or oversized network message")); }
     serde_json::from_slice(&bytes).map_err(|_| invalid("Unknown or invalid network message"))
 }
@@ -687,6 +693,12 @@ fn remember_seeker(handle: &Handle, ip: Ipv4Addr, label: &str) {
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+fn log_setup_error(ip: Ipv4Addr, phase: &str, error: &io::Error) {
+    if error.kind() != io::ErrorKind::UnexpectedEof {
+        util::log(&format!("Network keypad {ip}: {phase}: {}", error.kind()));
+    }
+}
+
 fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, engine: Sender<EngineMsg>) -> io::Result<()> {
     prepare(&tcp)?;
     let mut wire = BufReader::new(StreamOwned::new(ServerConnection::new(tls).map_err(io::Error::other)?, tcp));
@@ -695,7 +707,10 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             return send(wire.get_mut(), &Reply::Error { message: "RoomGuard could not read the first message. Update both devices and try again." });
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            log_setup_error(ip, "waiting for first request", &error);
+            return Err(error);
+        }
     };
     let (device, token) = match request {
         Request::PairStart { public } => {
@@ -705,7 +720,10 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
                     let message = match error.kind() {
                         io::ErrorKind::PermissionDenied => "That pairing code is incorrect.",
                         io::ErrorKind::NotFound => "Generate a fresh six-digit pairing code on the host.",
-                        _ => "Pairing could not complete. Generate a new code on the host and try again.",
+                        _ => {
+                            log_setup_error(ip, "verifying pairing", &error);
+                            "The host could not verify this request. Check the host's RoomGuard log if it happens again."
+                        }
                     };
                     return send(wire.get_mut(), &Reply::Error { message });
                 }
@@ -1250,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_approval_resumes_without_reusing_the_pin() {
+    fn nonblocking_host_socket_allows_pairing_and_resumed_approval() {
         let host = fixture();
         let saved = identity();
         let fingerprint = pin(&saved.cert);
@@ -1269,17 +1287,27 @@ mod tests {
         let worker = std::thread::spawn(move || {
             for _ in 0..7 {
                 let (stream, _) = listener.accept().unwrap();
+                // Match the accepted socket on hosts where the listener's mode is inherited.
+                stream.set_nonblocking(true).unwrap();
                 let _ = serve(stream, Ipv4Addr::LOCALHOST, tls.clone(), &server, tx.clone());
             }
         });
         let proof = |code: &str| {
             let mut wire = connect_to(address, &fingerprint).unwrap();
+            // Android completes TLS before sending the first pairing request.
+            let stream = wire.get_mut();
+            while stream.conn.is_handshaking() {
+                stream.conn.complete_io(&mut stream.sock).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(60));
             let client = SrpClient::<Sha256>::new(&G_2048);
             let a = random_bytes::<32>().unwrap();
             send(wire.get_mut(), &Request::PairStart { public: util::hex_encode(&client.compute_public_ephemeral(&a)) }).unwrap();
             let Incoming::PairChallenge { public, salt } = receive(&mut wire).unwrap() else { panic!("missing challenge"); };
             let exchange = client.process_reply(&a, &pairing_identity(&fingerprint), code.as_bytes(),
                 &util::hex_decode(&salt).unwrap(), &srp_public(&public).unwrap()).unwrap();
+            // The host must wait while the keypad calculates the proof.
+            std::thread::sleep(Duration::from_millis(60));
             send(wire.get_mut(), &Request::PairProof {
                 proof: util::hex_encode(exchange.proof()), name: "Test tablet".into(), camera: false,
             }).unwrap();
@@ -1325,6 +1353,9 @@ mod tests {
         let mut wire = connect_to(address, &fingerprint).unwrap();
         send(wire.get_mut(), &Request::Login { device, token }).unwrap();
         assert!(matches!(receive(&mut wire).unwrap(), Incoming::Ready));
+        std::thread::sleep(Duration::from_millis(120));
+        send(wire.get_mut(), &Request::Poll { revision: 0, epoch: 0, keys: Vec::new(), camera: None }).unwrap();
+        assert!(matches!(receive(&mut wire).unwrap(), Incoming::State { .. }));
         drop(wire);
         assert!(matches!(resume(&ticket), Incoming::Error { .. }));
         worker.join().unwrap();
@@ -1332,6 +1363,8 @@ mod tests {
 
     #[test]
     fn frame_limits_reject_large_or_truncated_input() {
+        let mut empty = io::Cursor::new(b"");
+        assert_eq!(receive::<Request, _>(&mut empty).err().unwrap().kind(), io::ErrorKind::UnexpectedEof);
         let mut oversized = io::Cursor::new(vec![b' '; MAX_FRAME + 128]);
         assert!(receive::<Request, _>(&mut oversized).is_err());
         let mut short = io::Cursor::new(br#"{"type":"wait"}"#);

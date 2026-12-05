@@ -3,6 +3,15 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.0-beta.4] - 2026-12-05
+
+- Fixed the desktop socket mode that could make Windows and macOS hosts drop keypad connections during verification. This also affects keypads signing in with an existing pairing.
+- Android now reports whether setup stopped while reaching the host, getting the pairing challenge, sending proof, or waiting for approval.
+
+**Update the desktop host first.** An Android keypad already on beta.3 can pair with a beta.4 host. Use an existing pairing or generate a code under **Settings → Network** to pair a new device.
+
+[LAN and Wall Keypad setup](https://github.com/kashrtx/roomguard/blob/v2.4.0-beta.4/docs/NETWORK_KEYPADS.md)
+
 ## [2.4.0-beta.3] - 2026-12-05
 
 - The desktop host now shows keypads that are actively looking for a host. Enter the six-digit code on the keypad, then approve the matching device on the host.
