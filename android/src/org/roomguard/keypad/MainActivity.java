@@ -233,6 +233,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             header.addView(selectors[i]);
         }
         cover = action("Cover", () -> {
+            wall.hideMenu();
             coverOpen = !coverOpen;
             preferences.edit().putBoolean("coverOpen", coverOpen).apply();
             paint();
@@ -317,16 +318,22 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     private void showDialog(AlertDialog dialog) {
         wall.interact();
+        wall.hideMenu();
         pruneDialogs();
         dialogs.add(dialog);
         dialog.show();
+        paint();
     }
 
     private boolean usesHost() { return lan.paired() && !practiceMode; }
 
     private void selectModel(String model) {
+        wall.hideMenu();
         if (usesHost()) {
-            if (shownModel.equals(model)) return;
+            if (shownModel.equals(model)) {
+                paint();
+                return;
+            }
             showDialog(new AlertDialog.Builder(this).setTitle(friendly(model))
                 .setMessage("Use this model in practice mode. The network keypad uses the model selected on the host.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Practice", (dialog, which) -> {
@@ -520,6 +527,8 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         shade.addView(drawer, new FrameLayout.LayoutParams(width, -1, Gravity.RIGHT));
         root.addView(shade, new FrameLayout.LayoutParams(-1, -1));
         wall.interact();
+        wall.hideMenu();
+        paint();
         body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         zoneSignature = "";
         updateZones();
