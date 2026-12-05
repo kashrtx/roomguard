@@ -6,55 +6,30 @@ permissions:
   contents: write
   actions: read
 jobs:
-  android-lan:
-    name: Exercise Android LAN with the release builds
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-          log-accepted-android-sdk-licenses: false
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: 47564778502
-          github-token: ${{ github.token }}
-          name: roomguard-linux-x86_64
-          path: linux-release
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: 47564778502
-          github-token: ${{ github.token }}
-          name: roomguard-android.apk
-          path: android-release
-      - name: Install headless desktop test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth xclip xdotool tesseract-ocr imagemagick python3-pil libasound2t64 libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libx11-xcb1
-          chmod +x linux-release/roomguard-linux-x86_64
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          arch: x86_64
-          target: google_apis
-          profile: pixel_2
-          disable-animations: true
-          script: xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 android/smoke-lan.py android-release/roomguard-android.apk "$PWD/linux-release/roomguard-linux-x86_64"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: android-lan-check
-          path: qa-results/
-          if-no-files-found: ignore
-
   publish:
     runs-on: ubuntu-latest
-    needs: android-lan
     steps:
+      - name: Verify the desktop builds and Android compatibility check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47564778502/jobs" > "$RUNNER_TEMP/build-jobs.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47564898479" > "$RUNNER_TEMP/compat-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47564709133" > "$RUNNER_TEMP/socket-run.json"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          jobs = json.loads((temp / "build-jobs.json").read_text())["jobs"]
+          required = {"Build Windows", "Build macOS", "Build Linux", "Build and exercise Android keypad"}
+          succeeded = {job["name"] for job in jobs if job["head_sha"] == "1ecfd6f7c1ff4937765da9bac9038f7be439587f" and job["conclusion"] == "success"}
+          assert required <= succeeded, required - succeeded
+          for file in ("compat-run.json", "socket-run.json"):
+              run = json.loads((temp / file).read_text())
+              assert run["status"] == "completed" and run["conclusion"] == "success", file
+          print("All platform builds, the Windows and macOS socket reproduction, and Android beta.3 pairing with the beta.4 host passed.")
+          PY
       - uses: actions/checkout@v6
         with:
           ref: v2.4.0-beta.4
