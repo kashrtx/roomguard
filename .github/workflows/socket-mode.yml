@@ -1,0 +1,22 @@
+name: Verify inherited sockets on Desktop
+on:
+  push:
+    branches: [qa/roomguard-socket-mode]
+permissions:
+  contents: read
+jobs:
+  socket-mode:
+    name: Socket mode on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Read a delayed frame before and after setting blocking mode
+        shell: bash
+        run: |
+          rustc socket-mode.rs -o socket-mode.exe
+          ./socket-mode.exe
