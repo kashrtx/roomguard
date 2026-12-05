@@ -93,7 +93,7 @@ pub fn newer(remote: &str, local: &str) -> bool {
             return x > y;
         }
     }
-    false
+    local.contains('-') && !remote.contains('-')
 }
 
 fn agent(secs: u64) -> ureq::Agent {

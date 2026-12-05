@@ -34,6 +34,7 @@ pub mod tb {
     pub const HOME_SENSOR: u32 = 512;
     pub const HOME_PANEL: u32 = 1024;
     pub const INPUT_DEVICE: u32 = 2048;
+    pub const LAN_SENSOR: u32 = 4096;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -365,6 +366,7 @@ pub struct Panel {
     pub quiet_intrusion: bool,
     pub vista_trouble_sound: bool,
     pub home_sensor_unavailable: bool,
+    pub lan_sensor_unavailable: bool,
     pub following_panel: bool,
     pub panel_link: PanelLink,
     pub physical_state: Option<AlarmState>,
@@ -527,6 +529,7 @@ impl Panel {
             quiet_intrusion: false,
             vista_trouble_sound: false,
             home_sensor_unavailable: false,
+            lan_sensor_unavailable: false,
             following_panel,
             panel_link: if following_panel { PanelLink::FollowOnly } else { PanelLink::Independent },
             physical_state: None,
@@ -2545,6 +2548,28 @@ impl Panel {
         }
     }
 
+    pub(crate) fn network_action(&mut self, action: super::NetworkAction, now: Instant) {
+        if self.following_panel || self.is_programming() || !self.buf.is_empty() {
+            return;
+        }
+        match action {
+            super::NetworkAction::Code(code, Some(command)) if self.model == Model::Vista20p => {
+                self.vista_network_command(&code, command, now);
+            }
+            super::NetworkAction::Code(code, None) if self.model != Model::Vista20p && matches!(self.kp, KpMode::Normal) => {
+                self.normal_code(&code, now);
+            }
+            super::NetworkAction::Quick(key) if self.model != Model::Vista20p && self.quick_arm_enabled() => {
+                let how = if key == Key::Stay { ArmHow::StayKey } else { ArmHow::Quick };
+                self.arm(how, 0, now);
+            }
+            super::NetworkAction::Status if self.model == Model::Vista20p && matches!(self.vista_mode, VistaKp::Normal) => {
+                self.press_vista(Key::Star, now);
+            }
+            _ => {}
+        }
+    }
+
     /// A 4- or 6-digit code typed in normal mode: disarm, silence or arm.
     pub fn normal_code(&mut self, code: &str, now: Instant) {
         let Some(slot) = self.match_code(code) else {
@@ -4081,6 +4106,9 @@ impl Panel {
         if self.home_sensor_unavailable {
             t |= tb::HOME_SENSOR;
         }
+        if self.lan_sensor_unavailable {
+            t |= tb::LAN_SENSOR;
+        }
         if i.input_device_lost {
             t |= tb::INPUT_DEVICE;
         }
@@ -4110,7 +4138,7 @@ impl Panel {
             }
             if gone & bit != 0 {
                 self.log(EvKind::Restore, format!("Trouble restored: {}", name));
-                if matches!(bit, tb::ZONE_FAULT | tb::ZONE_TAMPER | tb::BELL | tb::HOME_SENSOR | tb::HOME_PANEL) {
+                if matches!(bit, tb::ZONE_FAULT | tb::ZONE_TAMPER | tb::BELL | tb::HOME_SENSOR | tb::HOME_PANEL | tb::LAN_SENSOR) {
                     self.report(ReportKind::Restore, trouble_cid(bit), 0, format!("{} cleared", name), 0);
                 }
             }
@@ -4727,6 +4755,7 @@ pub fn trouble_names(model: Model) -> Vec<(u32, &'static str)> {
             (tb::ZONE_FAULT, "Camera offline"),
             (tb::ZONE_TAMPER, "Camera view blocked"),
             (tb::HOME_SENSOR, "Home Assistant sensor unavailable"),
+            (tb::LAN_SENSOR, "Network camera unavailable"),
             (tb::HOME_PANEL, "Physical panel link unavailable"),
             (tb::INPUT_DEVICE, "Keyboard or mouse disconnected"),
         ],
@@ -4739,6 +4768,7 @@ pub fn trouble_names(model: Model) -> Vec<(u32, &'static str)> {
             (tb::ZONE_FAULT, "Zone fault"),
             (tb::ZONE_TAMPER, "Zone tamper"),
             (tb::HOME_SENSOR, "Home Assistant sensor unavailable"),
+            (tb::LAN_SENSOR, "Network camera unavailable"),
             (tb::HOME_PANEL, "Physical panel link unavailable"),
             (tb::INPUT_DEVICE, "Keyboard or mouse disconnected"),
             (tb::CLOCK, "Loss of time"),
@@ -4754,7 +4784,7 @@ fn trouble_cid(bit: u32) -> u16 {
         tb::FTC => 354,
         tb::TLM => 351,
         tb::FIRE_LOOP => 373,
-        tb::ZONE_FAULT | tb::HOME_SENSOR => 380,
+        tb::ZONE_FAULT | tb::HOME_SENSOR | tb::LAN_SENSOR => 380,
         tb::HOME_PANEL => 356,
         tb::ZONE_TAMPER => 383,
         _ => 300,

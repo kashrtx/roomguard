@@ -3,6 +3,21 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.0-beta.1] - 2026-12-05
+
+### One alarm, several keypads
+
+- Pick **Host** under **Settings → Network** on one desktop. Other RoomGuard computers and Android keypads can discover it on the same network, or connect by its local IPv4 address. Paste a temporary link code and approve each device on the host.
+- The host runs the alarm, entry and exit timers, Home Assistant, and sensor configuration. Connected keypads display its current panel and zones. A disconnected keypad shows its last known state and stops sending input.
+- A desktop keypad can share its webcam as a motion sensor. The host approves that capability and assigns the device to a suitable zone. The host uses camera availability as a trouble condition.
+- Each keypad has its own sound settings. The host shares its keypad sounder and alarm pattern. Extra sirens are off by default.
+
+### Android keypad
+
+Install the signed Android APK on Android 6.0 or later. The fullscreen keypad has a **Zones** drawer. In **Settings**, join a host, choose whether this device sounds the siren, or configure the standalone practice keypad. The app requests no camera or microphone access. Connecting real sensors and Home Assistant requires a desktop host.
+
+This is the first networked prerelease. Install it from GitHub to try it with your devices. [LAN and Android setup](https://github.com/kashrtx/roomguard/blob/v2.4.0-beta.1/docs/NETWORK_KEYPADS.md)
+
 ## [2.3.2] - 2026-12-01
 
 ### Quiet VISTA troubles

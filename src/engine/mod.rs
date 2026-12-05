@@ -21,6 +21,7 @@ use eframe::egui;
 
 use crate::audio::{AudioCmd, AudioHandle, BellPattern, KeypadVoice};
 use crate::config::AppConfig;
+use crate::lan::{self, Mode as LanMode};
 use crate::notify::{self, NotifyHandle, NotifyJob, NtfyCfg};
 use crate::power::Power;
 use crate::util;
@@ -31,7 +32,7 @@ use types::*;
 use crate::home_assistant as ha;
 
 /// Trouble names Home Assistant sees in RoomGuard's status.
-const TROUBLE_NAMES: [(u32, &str); 12] = [
+const TROUBLE_NAMES: [(u32, &str); 13] = [
     (panel::tb::LOW_BATT, "Low battery"),
     (panel::tb::AC, "AC power"),
     (panel::tb::BELL, "Siren"),
@@ -44,6 +45,7 @@ const TROUBLE_NAMES: [(u32, &str); 12] = [
     (panel::tb::HOME_SENSOR, "Home Assistant sensor"),
     (panel::tb::HOME_PANEL, "Home Assistant panel"),
     (panel::tb::INPUT_DEVICE, "Keyboard or mouse disconnected"),
+    (panel::tb::LAN_SENSOR, "Network camera unavailable"),
 ];
 
 pub enum OpInput {
@@ -98,6 +100,7 @@ pub enum EngineMsg {
     TestHaOutput { entity_id: String, on: bool, auto_off_secs: Option<u64> },
     SilenceHaSiren,
     ResetLearnedHaTimers,
+    LanInput { device: String, generation: u64, epoch: u64, keys: Vec<u8>, sensor_changed: bool },
     Shutdown,
 }
 
@@ -293,6 +296,7 @@ impl Default for View {
 }
 
 pub struct EngineHandle {
+    pub lan: lan::Handle,
     pub tx: Sender<EngineMsg>,
     view: Arc<Mutex<Arc<View>>>,
     done: Mutex<Option<Receiver<()>>>,
@@ -333,22 +337,29 @@ pub fn start(
     let view = Arc::new(Mutex::new(Arc::new(View::default())));
     let v2 = view.clone();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let memo_events = tx.clone();
-    let memo = crate::audio::memo::start(move |event| {
-        let _ = memo_events.send(EngineMsg::Memo(event));
-    });
-    let hub = ha::start(tx.clone());
+    let lan = lan::start(&cfg.lan, tx.clone(), ctx.clone());
+    let network = lan.clone();
+    let events = tx.clone();
     let spawned = std::thread::Builder::new().name("engine".into()).spawn(move || {
-        // The panel's clock and beeps come first, ahead of camera work.
         util::set_thread_priority(util::prio::PANEL);
-        let mut e = Engine::new(cfg, audio, cam, notify, ctx, v2, memo, hub);
-        e.run(rx);
+        if network.mode == LanMode::Keypad {
+            run_network_keypad(cfg, rx, audio, cam, ctx, v2, &network);
+        } else {
+            let memo_events = events.clone();
+            let memo = crate::audio::memo::start(move |event| {
+                let _ = memo_events.send(EngineMsg::Memo(event));
+            });
+            let hub = ha::start(events);
+            let mut e = Engine::new(cfg, audio, cam, notify, ctx, v2, memo, hub, network.clone());
+            e.run(rx);
+        }
+        network.stop();
         let _ = done_tx.send(());
     });
     if let Err(err) = spawned {
         util::log(&format!("could not start the engine thread: {}", err));
     }
-    EngineHandle { tx, view, done: Mutex::new(Some(done_rx)) }
+    EngineHandle { lan, tx, view, done: Mutex::new(Some(done_rx)) }
 }
 
 fn panel_path(model: Model) -> PathBuf {
@@ -385,6 +396,13 @@ fn load_panel(model: Model, cfg: &AppConfig, now: Instant) -> Panel {
 }
 
 struct Engine {
+    lan: lan::Handle,
+    lan_epoch: u64,
+    lan_marker: Option<(Model, StatusKind, bool)>,
+    lan_inputs: std::collections::HashMap<String, KeypadDigits>,
+    lan_cameras: Vec<lan::CameraZone>,
+    lan_camera_at: Option<Instant>,
+    lan_cue: Option<(u64, crate::audio::ChimeKind)>,
     cfg: AppConfig,
     panel: Panel,
     op: Operator,
@@ -456,7 +474,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(cfg: AppConfig, audio: AudioHandle, cam: CameraHandle, notify: NotifyHandle, ctx: egui::Context, view: Arc<Mutex<Arc<View>>>, memo: Sender<crate::audio::memo::Command>, hub: ha::Handle) -> Engine {
+    fn new(cfg: AppConfig, audio: AudioHandle, cam: CameraHandle, notify: NotifyHandle, ctx: egui::Context, view: Arc<Mutex<Arc<View>>>, memo: Sender<crate::audio::memo::Command>, hub: ha::Handle, lan: lan::Handle) -> Engine {
         let now = Instant::now();
         let panel = load_panel(cfg.model, &cfg, now);
         let op = Operator::load(cfg.display_name());
@@ -465,6 +483,13 @@ impl Engine {
         let learned_exit_stay = panel.ha_learned_exit_stay;
         let learned_entry = panel.ha_learned_entry;
         let mut e = Engine {
+            lan,
+            lan_epoch: 0,
+            lan_marker: None,
+            lan_inputs: Default::default(),
+            lan_cameras: Vec::new(),
+            lan_camera_at: None,
+            lan_cue: None,
             cfg,
             panel,
             op,
@@ -670,9 +695,62 @@ impl Engine {
         }
     }
 
+    fn refresh_lan_epoch(&mut self, now: Instant) {
+        let marker = (self.panel.model, self.panel.status(now).0, self.panel.is_programming());
+        if self.lan_marker != Some(marker) {
+            self.lan_marker = Some(marker);
+            self.lan_epoch = self.lan_epoch.wrapping_add(1);
+            self.lan_inputs.clear();
+        }
+    }
+
+    fn network_input(&mut self, id: String, generation: u64, epoch: u64, keys: Vec<u8>, now: Instant) {
+        self.refresh_lan_epoch(now);
+        if epoch != self.lan_epoch || self.panel.following_panel || self.panel.is_programming() {
+            return;
+        }
+        let model = self.panel.model;
+        let digits = self.panel.code_len();
+        for key in keys {
+            // Emergency shortcuts only come from approved keypads. The client
+            // waits for a deliberate release before emitting one.
+            if let Some(emergency) = match key { 12 => Some(Key::Fire), 13 => Some(Key::Aux), 14 => Some(Key::Panic), _ => None } {
+                self.panel.keyboard_emergency(emergency, Some(Duration::from_millis(model.hold_ms() as u64)), now);
+            } else if !self.panel.lockout_until.is_some_and(|until| now < until) {
+                let input = self.lan_inputs.entry(id.clone()).or_default();
+                if let Some(action) = input.push(generation, key, model, digits, now) {
+                    self.panel.network_action(action, now);
+                }
+            }
+            self.refresh_lan_epoch(now);
+            if self.lan_epoch != epoch {
+                break;
+            }
+        }
+        self.last_publish = None;
+    }
+
+    fn refresh_lan_cameras(&mut self, now: Instant) {
+        if self.lan.mode == LanMode::Host {
+            self.lan_cameras = self.lan.camera_zones(self.panel.model, now);
+            self.lan_camera_at = Some(now);
+            self.sync_zones(now);
+        }
+    }
+
     fn handle(&mut self, msg: EngineMsg) -> bool {
         let now = Instant::now();
         match msg {
+            EngineMsg::LanInput { device, generation, epoch, keys, sensor_changed } => {
+                if self.lan.authorized(&device, generation) {
+                    if sensor_changed {
+                        self.refresh_lan_cameras(now);
+                    }
+                    if !keys.is_empty() {
+                        self.network_input(device, generation, epoch, keys, now);
+                    }
+                }
+            }
             EngineMsg::KeyboardEmergency { model, key, held_for } => {
                 if self.panel.model == model {
                     self.panel.keyboard_emergency(key, held_for, now);
@@ -1649,6 +1727,7 @@ impl Engine {
             self.panel.home_zone.resize(n, false);
         }
         self.panel.home_sensor_unavailable = false;
+        self.panel.lan_sensor_unavailable = false;
         for i in 0..n {
             self.zone_want[i] = if let Some(binding) = self.cfg.home_assistant.binding(self.panel.model, (i + 1) as u8) {
                 self.panel.home_zone[i] = true;
@@ -1671,7 +1750,13 @@ impl Engine {
                 (active.unwrap_or(self.panel.zones[i].open), false, missing)
             } else if !mask.get(i).copied().unwrap_or(false) {
                 self.panel.home_zone[i] = false;
-                (self.sim[i], false, false)
+                if let Some(camera) = self.lan_cameras.iter().find(|c| c.model == self.panel.model && usize::from(c.zone) == i + 1
+                    && !self.panel.cfg(i + 1).kind.is_24h() && self.panel.cfg(i + 1).kind != ZoneKind::Null) {
+                    self.panel.lan_sensor_unavailable |= camera.active.is_none();
+                    (camera.active.unwrap_or(self.panel.zones[i].open), false, camera.active.is_none())
+                } else {
+                    (self.sim[i], false, false)
+                }
             } else {
                 self.panel.home_zone[i] = false;
                 let active = self.cam_motion[i] || self.cam_contact_open[i];
@@ -2130,7 +2215,8 @@ impl Engine {
         let Some((job, snapshot)) = notify::for_report(report, &self.cfg.operator) else {
             return;
         };
-        if snapshot && self.cfg.operator.send_photos && self.cfg.camera.enabled && self.cam_online && !self.cam_covered {
+        let remote_camera = self.lan_cameras.iter().any(|c| u16::from(c.zone) == report.zone_or_user);
+        if !remote_camera && snapshot && self.cfg.operator.send_photos && self.cfg.camera.enabled && self.cam_online && !self.cam_covered {
             self.alert_sequence += 1;
             let reason = format!("phone-alert-{}", self.alert_sequence);
             let intrusion = matches!(report.kind, ReportKind::PhysicalAlarm | ReportKind::Alarm(AlarmKind::Burglary));
@@ -2159,7 +2245,13 @@ impl Engine {
         let outs = std::mem::take(&mut self.panel.out);
         for o in outs {
             match o {
-                Out::Audio(c) => self.audio.send(c),
+                Out::Audio(c) => {
+                    if let AudioCmd::Chime(chime) = c {
+                        let sequence = self.lan_cue.map_or(1, |(sequence, _)| sequence + 1);
+                        self.lan_cue = Some((sequence, chime));
+                    }
+                    self.audio.send(c);
+                }
                 Out::Memo(cmd) => {
                     let _ = self.memo.send(cmd);
                 }
@@ -2466,6 +2558,9 @@ impl Engine {
             self.home_lost_check = Some(now);
             self.sync_zones(now);
         }
+        if self.lan_camera_at.map_or(true, |at| now.saturating_duration_since(at) >= Duration::from_millis(350)) {
+            self.refresh_lan_cameras(now);
+        }
         self.settle_zones(now);
         // Two-way Home Assistant siren/bell sync:
         // 1) HA -> RoomGuard: if any linked HA siren/bell/alarm entity (including ESPHome al_1/alm_1/fa_1/fire_1
@@ -2626,6 +2721,9 @@ impl Engine {
         if self.prog_cache.0 != fp {
             self.prog_cache = (fp, Arc::new(prog_view(&self.panel)));
         }
+        if self.lan.mode == LanMode::Host {
+            self.refresh_lan_epoch(now);
+        }
         let p = &self.panel;
         let (status, title, detail) = p.status(now);
         let detail = if p.physical_unavailable_since.is_some() {
@@ -2672,6 +2770,10 @@ impl Engine {
             zones: p.zone_views().into_iter().map(|mut zone| {
                 if self.cfg.home_assistant.binding(p.model, zone.num).is_some() && zone.fault {
                     zone.note = "Home Assistant sensor unavailable".into();
+                } else if !self.cfg.camera.camera_mask().get(zone.num.saturating_sub(1) as usize).copied().unwrap_or(false) {
+                    if let Some(c) = self.lan_cameras.iter().find(|c| c.zone == zone.num && c.model == p.model) {
+                        zone.note = if zone.fault { format!("{} · camera unavailable", c.device) } else { c.device.clone() };
+                    }
                 }
                 zone
             }).collect(),
@@ -2700,9 +2802,239 @@ impl Engine {
             hint: if p.following_panel { "Arm or disarm at the physical keypad".into() } else { p.hint() },
             prog: self.prog_cache.1.clone(),
         };
+        if self.lan.mode == LanMode::Host {
+            let deadline = p.entry.as_ref().map(|e| e.started + e.dur)
+                .or_else(|| p.exit.as_ref().map(|e| e.started + e.dur));
+            self.lan.snapshot(lan::Snapshot::new(&view, self.lan_epoch, p.sounder_sent, p.bell_sent, p.buzzer, self.lan_cue), deadline);
+        }
         if let Ok(mut v) = self.view.lock() {
             *v = Arc::new(view);
         }
         self.ctx.request_repaint();
+    }
+}
+
+/// Approved remote keypads can enter codes and operate the panel without
+/// sharing the local programmer or another keypad's partially entered code.
+pub(crate) enum NetworkAction {
+    Code(String, Option<u8>),
+    Quick(Key),
+    Status,
+}
+
+#[derive(Default)]
+struct KeypadDigits {
+    generation: u64,
+    at: Option<Instant>,
+    digits: String,
+    prefix: bool,
+}
+
+impl KeypadDigits {
+    fn push(&mut self, generation: u64, key: u8, model: Model, length: usize, now: Instant) -> Option<NetworkAction> {
+        if self.generation != generation || self.at.is_some_and(|at| now.saturating_duration_since(at) > Duration::from_secs(5)) {
+            *self = Self { generation, ..Self::default() };
+        }
+        self.at = Some(now);
+        let vista = model == Model::Vista20p;
+        match key {
+            0..=9 if self.prefix => {
+                self.prefix = false;
+                if vista {
+                    matches!(key, 2 | 3 | 4 | 7).then_some(NetworkAction::Code(String::new(), Some(key)))
+                } else {
+                    (key == 0).then_some(NetworkAction::Quick(Key::Away))
+                }
+            }
+            0..=9 if vista && self.digits.len() == length => {
+                let code = std::mem::take(&mut self.digits);
+                matches!(key, 1 | 2 | 3 | 4 | 7).then_some(NetworkAction::Code(code, Some(key)))
+            }
+            0..=9 => {
+                self.digits.push(char::from(b'0' + key));
+                if !vista && self.digits.len() >= length {
+                    Some(NetworkAction::Code(std::mem::take(&mut self.digits), None))
+                } else {
+                    None
+                }
+            }
+            10 | 11 => {
+                self.digits.clear();
+                self.prefix = (key == 10 && !vista) || (key == 11 && vista);
+                (key == 10 && vista).then_some(NetworkAction::Status)
+            }
+            17 | 18 if !vista => {
+                self.digits.clear();
+                self.prefix = false;
+                Some(NetworkAction::Quick(if key == 17 { Key::Stay } else { Key::Away }))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn network_audio(cfg: &AppConfig, audio: &AudioHandle, model: Model) {
+    audio.configure(cfg.sound.keypad_output.clone(), cfg.sound.siren_output.clone());
+    audio.send(AudioCmd::Voice(voice_for(model)));
+    audio.send(AudioCmd::Siren { model: cfg.sound.siren_model, warble: cfg.sound.wave2_warble });
+    audio.send(AudioCmd::Volumes { master: cfg.sound.master, siren: cfg.sound.siren, keypad: cfg.sound.keypad, line: 0.0 });
+}
+
+fn run_network_keypad(
+    mut cfg: AppConfig, rx: Receiver<EngineMsg>, audio: AudioHandle, cam: CameraHandle, ctx: egui::Context,
+    view: Arc<Mutex<Arc<View>>>, lan: &lan::Handle,
+) {
+    let mut model = cfg.model;
+    let mut held = None;
+    let mut motion = [false; 8];
+    let mut contacts = [false; 8];
+    let mut covered = false;
+    let mut sounder = crate::audio::Pattern::Off;
+    let mut bell = BellPattern::Off;
+    let mut last_chime = None;
+    let mut last_buzzer = None;
+    let mut prior_view = None;
+    let mut camera_armed = false;
+    network_audio(&cfg, &audio, model);
+    loop {
+        let now = Instant::now();
+        let inputs = match rx.recv_timeout(Duration::from_millis(55)) {
+            Ok(first) => Some(first).into_iter().chain(rx.try_iter()).take(64).collect::<Vec<_>>(),
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        for msg in inputs {
+            match msg {
+                EngineMsg::Shutdown => {
+                    audio.send(AudioCmd::Silence);
+                    cam.send(CamCmd::Shutdown);
+                    return;
+                }
+                EngineMsg::Config(next) => {
+                    if cfg.camera != next.camera || cfg.lan.share_camera != next.lan.share_camera {
+                        let mut camera = next.camera.clone();
+                        camera.enabled &= next.lan.share_camera;
+                        camera.faces = false;
+                        camera.face_disarm = false;
+                        cam.send(CamCmd::Config(Box::new(camera)));
+                        motion.fill(false);
+                        contacts.fill(false);
+                    }
+                    if cfg.sound != next.sound {
+                        network_audio(&next, &audio, model);
+                    }
+                    cfg = *next;
+                }
+                EngineMsg::Key { key, down: true } if key.is_emergency() || key.is_function() => {
+                    held = Some((key, now));
+                    audio.send(AudioCmd::KeyBeep);
+                }
+                EngineMsg::Key { key, down: false } => {
+                    if let Some((old, start)) = held.take().filter(|(old, _)| *old == key) {
+                        if now.saturating_duration_since(start).as_millis() >= model.hold_ms() {
+                            lan.key(old, now);
+                        }
+                    }
+                }
+                EngineMsg::Key { key, down: true } => {
+                    if lan.key(key, now) { audio.send(AudioCmd::KeyBeep); }
+                }
+                EngineMsg::KeyboardEmergency { model: current, key, held_for } if current == model => {
+                    if held_for.is_none() { audio.send(AudioCmd::KeyBeep); }
+                    if held_for.is_some_and(|duration| duration.as_millis() >= model.hold_ms()) { lan.key(key, now); }
+                }
+                EngineMsg::Vision(VisionEvent::Motion { zone, open }) if (1..=8).contains(&zone) => motion[zone as usize - 1] = open,
+                EngineMsg::Vision(VisionEvent::DoorOpen { zone, open }) if (1..=8).contains(&zone) => contacts[zone as usize - 1] = open,
+                EngineMsg::Vision(VisionEvent::Camera { covered: is_covered, .. }) => covered = is_covered,
+                _ => {}
+            }
+        }
+
+        let now = Instant::now();
+        let camera = if cfg.lan.share_camera && cfg.camera.enabled && cfg.camera.device != crate::vision::DEMO_DEVICE {
+            let ready = cam.shared.lock().is_ok_and(|s| s.room_calibrated && util::now_ms() - s.last_frame_ms < 4500 && !covered);
+            Some(lan::CameraReport { ready, motion: ready && (motion.iter().any(|&open| open) || contacts.iter().any(|&open| open)) })
+        } else {
+            None
+        };
+        lan.camera(camera);
+        let remote = lan.remote();
+        let fresh = remote.as_ref().is_some_and(|r| now.saturating_duration_since(r.received) < Duration::from_millis(1500));
+        let (wanted_sounder, wanted_bell) = if let Some(r) = remote.as_ref().filter(|_| fresh) {
+            if model != r.panel.model {
+                model = r.panel.model;
+                held = None;
+                audio.send(AudioCmd::Voice(voice_for(model)));
+                last_buzzer = None;
+            }
+            if last_buzzer != Some(r.panel.buzzer) {
+                audio.send(AudioCmd::BuzzerLevel(r.panel.buzzer));
+                last_buzzer = Some(r.panel.buzzer);
+            }
+            if let Some((sequence, chime)) = r.panel.cue {
+                if last_chime.is_some_and(|previous| previous != sequence) {
+                    audio.send(AudioCmd::Chime(chime));
+                }
+                last_chime = Some(sequence);
+            } else if last_chime.is_none() {
+                last_chime = Some(0);
+            }
+            (r.panel.sounder, if cfg.lan.siren { r.panel.bell } else { BellPattern::Off })
+        } else {
+            last_chime = None;
+            held = None;
+            (crate::audio::Pattern::Off, BellPattern::Off)
+        };
+        if wanted_sounder != sounder {
+            sounder = wanted_sounder;
+            audio.send(AudioCmd::Sounder(sounder));
+        }
+        if wanted_bell != bell {
+            bell = wanted_bell;
+            audio.send(AudioCmd::Bell(bell));
+        }
+        let new_view = if let Some(r) = remote {
+            r.panel.view(fresh, r.deadline.map(|d| d.saturating_duration_since(now)))
+        } else {
+            View { model, status: StatusKind::NotReady, status_title: "Network keypad".into(),
+                status_detail: "Pair with a RoomGuard host in Settings → Network".into(), ..View::default() }
+        };
+        if new_view.armed != camera_armed {
+            camera_armed = new_view.armed;
+            cam.send(CamCmd::Armed(camera_armed));
+        }
+        let marker = (new_view.seq, fresh, new_view.status_detail.clone());
+        if prior_view.as_ref() != Some(&marker) {
+            prior_view = Some(marker);
+            if let Ok(mut view) = view.lock() { *view = Arc::new(new_view); }
+            ctx.request_repaint();
+        }
+    }
+    audio.send(AudioCmd::Silence);
+    cam.send(CamCmd::Shutdown);
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+
+    #[test]
+    fn remote_keypads_isolate_codes_and_block_the_vista_programming_key() {
+        let now = Instant::now();
+        let mut first = KeypadDigits::default();
+        let mut other = KeypadDigits::default();
+        for digit in [1, 2, 3, 4] {
+            assert!(first.push(14, digit, Model::Vista20p, 4, now).is_none());
+        }
+        assert!(first.push(14, 8, Model::Vista20p, 4, now).is_none());
+        assert!(other.push(20, 2, Model::Vista20p, 4, now).is_none());
+        for digit in [1, 2, 3, 4] {
+            assert!(first.push(14, digit, Model::Vista20p, 4, now).is_none());
+        }
+        assert!(matches!(first.push(14, 2, Model::Vista20p, 4, now), Some(NetworkAction::Code(code, Some(2))) if code == "1234"));
+        for digit in [1, 2, 3, 4] {
+            first.push(14, digit, Model::Vista20p, 4, now);
+        }
+        assert!(first.push(15, 1, Model::Vista20p, 4, now).is_none(), "reconnecting discards partial commands");
     }
 }

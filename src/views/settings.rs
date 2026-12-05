@@ -1,6 +1,7 @@
 //! The settings window.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use eframe::egui::{self, Color32, Rect, RichText, Sense};
 
@@ -31,9 +32,10 @@ fn audio_device_picker(ui: &mut egui::Ui, label: &str, value: &mut Option<String
     changed
 }
 
-const TABS: [&str; 8] = ["General", "Panel", "Camera", "Sound", "Phone alerts", "Updates", "Home Assistant", "About"];
+const TABS: [&str; 9] = ["General", "Panel", "Camera", "Sound", "Phone alerts", "Updates", "Home Assistant", "About", "Network"];
 const ABOUT_TAB: u8 = 7;
-const INSTALLER_TAB: u8 = 8;
+const NETWORK_TAB: u8 = 8;
+const INSTALLER_TAB: u8 = 9;
 
 #[derive(Default)]
 struct InstallerAccess {
@@ -54,6 +56,9 @@ pub struct SettingsView {
     pub tab: u8,
     home_ui: super::home::HomeUi,
     new_pass: String,
+    lan_mode: Option<crate::lan::Mode>,
+    lan_address: String,
+    lan_code: String,
     enroll_name: String,
     face_tex: Option<egui::TextureHandle>,
     face_seq: u64,
@@ -129,6 +134,10 @@ impl SettingsView {
         }
         let installer_open = self.installer.unlocked == Some(view.model);
         let mut open = self.open;
+        let network_keypad = engine.lan.mode == crate::lan::Mode::Keypad;
+        if network_keypad && !matches!(self.tab, 2 | 3 | 5 | 7 | 8) {
+            self.tab = NETWORK_TAB;
+        }
         if self.tab >= INSTALLER_TAB && !installer_open {
             self.tab = ABOUT_TAB;
         }
@@ -147,6 +156,9 @@ impl SettingsView {
                         ui.set_width(136.0);
                         let installer_tab = installer_open.then_some("Installer");
                         for (i, name) in TABS.into_iter().chain(installer_tab).enumerate() {
+                            if network_keypad && !matches!(i, 2 | 3 | 5 | 7 | 8) {
+                                continue;
+                            }
                             let selected = self.tab == i as u8;
                             let btn = egui::Button::new(
                                 RichText::new(name)
@@ -178,11 +190,12 @@ impl SettingsView {
                             match self.tab {
                                 0 => self.general(ui, cfg, changed, view),
                                 1 => super::installer::ui(ui, cfg, changed, view, engine),
-                                2 => self.camera(ui, cfg, changed, cam, view.armed),
+                                2 => self.camera(ui, cfg, changed, cam, view.armed || network_keypad),
                                 3 => self.sound(ui, cfg, changed, view, engine, audio),
                                 4 => self.monitoring(ui, cfg, changed, view, engine),
                                 5 => self.updates(ui, cfg, changed, updater),
                                 6 => self.home_ui.ui(ui, cfg, changed, view, engine),
+                                NETWORK_TAB => self.network(ui, cfg, changed, view, engine),
                                 INSTALLER_TAB if installer_open => {
                                     if ui.button("Lock Installer").clicked() {
                                         self.lock_installer();
@@ -200,6 +213,123 @@ impl SettingsView {
         if !open {
             self.home_ui.close_popups();
             self.lock_installer();
+        }
+    }
+
+    fn network(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &View, engine: &EngineHandle) {
+        use crate::lan::Mode;
+        let current = engine.lan.mode;
+        let can_change = !view.armed || current == Mode::Keypad;
+        section(ui, "Network role");
+        let next = self.lan_mode.get_or_insert(current);
+        ui.add_enabled_ui(can_change, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (mode, label) in [(Mode::Local, "Standalone"), (Mode::Host, "Host"), (Mode::Keypad, "Keypad")] {
+                    ui.selectable_value(next, mode, label);
+                }
+            });
+            if *next == Mode::Host || *next == Mode::Keypad {
+                *changed |= ui.add(egui::TextEdit::singleline(&mut cfg.lan.name).hint_text("Device name").char_limit(40).desired_width(230.0)).changed();
+            }
+            if *next != current && ui.button("Apply and restart").clicked() {
+                cfg.lan.mode = *next;
+                self.restart = true;
+                *changed = true;
+            }
+        });
+        if !can_change {
+            ui.label(theme::muted("Disarm the host to change its network role or camera assignments."));
+        }
+        if current == Mode::Local {
+            ui.label(theme::muted("Host shares this alarm on your network. Keypad joins an alarm hosted by another computer."));
+            return;
+        }
+        let display = engine.lan.display();
+        ui.label(theme::muted(&display.message));
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        if current == Mode::Host {
+            section(ui, "Pair a keypad");
+            if let Some(address) = crate::lan::host_address() {
+                ui.label(format!("Local address  {address}"));
+            }
+            if ui.button("Create link code").clicked() { engine.lan.invite(); }
+            if let Some((code, seconds)) = display.invite {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::muted(format!("One use · {seconds}s left")));
+                    if ui.button("Copy link code").clicked() { ui.ctx().copy_text(code.clone()); }
+                });
+                ui.add(egui::Label::new(RichText::new(code).monospace()).wrap());
+            }
+            for join in display.pending {
+                ui.push_id(&join.id, |ui| {
+                    ui.group(|ui| {
+                        ui.label(RichText::new(&join.name).strong());
+                        ui.label(theme::muted(format!("{} · {}", join.address, if join.camera { "Keypad and camera" } else { "Keypad" })));
+                        ui.horizontal_wrapped(|ui| {
+                            if super::accent_button(ui, "Approve", theme::GREEN).clicked() { engine.lan.approve(&join.id, true); }
+                            if ui.button("Deny").clicked() { engine.lan.approve(&join.id, false); }
+                        });
+                    });
+                });
+            }
+            if !display.devices.is_empty() { section(ui, "Approved devices"); }
+            for device in &display.devices {
+                ui.push_id(&device.id, |ui| {
+                    ui.group(|ui| {
+                        ui.label(RichText::new(&device.name).strong());
+                        ui.label(theme::muted(if device.online { "Connected" } else { "Offline" }));
+                        ui.horizontal_wrapped(|ui| {
+                            if device.camera {
+                                ui.add_enabled_ui(can_change, |ui| {
+                                    let prior = if device.model == Some(view.model) { device.zone } else { 0 };
+                                    let mut zone = prior;
+                                    egui::ComboBox::from_id_salt("camera-zone").width(188.0)
+                                        .selected_text(if zone == 0 { "Camera unassigned".into() } else { format!("Camera zone {zone:02}") })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut zone, 0, "Camera unassigned");
+                                            for z in &view.zones {
+                                                let in_use = z.camera || view.home_zones.get(z.num as usize - 1).copied().unwrap_or(false)
+                                                    || display.devices.iter().any(|other| other.id != device.id && other.model == Some(view.model) && other.zone == z.num);
+                                                if (!in_use && !z.kind.is_24h() && z.kind != crate::engine::types::ZoneKind::Null) || z.num == zone {
+                                                    ui.selectable_value(&mut zone, z.num, format!("{:02} · {}", z.num, z.label));
+                                                }
+                                            }
+                                        });
+                                    if zone != prior { engine.lan.assign(&device.id, view.model, zone); }
+                                    if let Some(z) = view.zones.iter().find(|z| z.num == prior) {
+                                        if z.camera || view.home_zones.get(z.num as usize - 1).copied().unwrap_or(false)
+                                            || z.kind.is_24h() || z.kind == crate::engine::types::ZoneKind::Null {
+                                            ui.label(RichText::new("Choose another zone. This zone is in use or has a different purpose.").color(theme::AMBER));
+                                        }
+                                    }
+                                });
+                            }
+                            if ui.button("Revoke access").clicked() { engine.lan.revoke(&device.id); }
+                        });
+                    });
+                });
+            }
+        } else {
+            section(ui, "Local keypad");
+            *changed |= ui.checkbox(&mut cfg.lan.siren, "Play the host siren here").changed();
+            *changed |= ui.checkbox(&mut cfg.lan.share_camera, "Share this webcam as a motion sensor").changed();
+            ui.label(theme::muted("Approve the camera and assign its zone on the host. This keypad sends motion state."));
+            section(ui, "Find your host");
+            if ui.button("Discover hosts").clicked() { engine.lan.discover(); }
+            for host in display.hosts {
+                if ui.selectable_label(self.lan_address == host.address, format!("{} · {}", host.name, host.address)).clicked() {
+                    self.lan_address = host.address;
+                }
+            }
+            ui.add(egui::TextEdit::singleline(&mut self.lan_address).hint_text("Host IPv4 address").char_limit(15).desired_width(230.0));
+            ui.add(egui::TextEdit::singleline(&mut self.lan_code).hint_text("Paste the host link code").password(true).char_limit(80).desired_width(290.0));
+            ui.horizontal_wrapped(|ui| {
+                let ready = !self.lan_address.trim().is_empty() && !self.lan_code.trim().is_empty();
+                if ui.add_enabled(ready, egui::Button::new("Request approval")).clicked() {
+                    engine.lan.pair(self.lan_address.clone(), std::mem::take(&mut self.lan_code), cfg.lan.name.clone(), cfg.lan.share_camera);
+                }
+                if ui.button("Forget host").clicked() { engine.lan.forget(); }
+            });
         }
     }
 
@@ -617,6 +747,17 @@ impl SettingsView {
     }
 
     fn sound(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &View, engine: &EngineHandle, audio: &AudioHandle) {
+        if engine.lan.mode == crate::lan::Mode::Keypad {
+            section(ui, "This keypad");
+            *changed |= ui.add(egui::Slider::new(&mut cfg.sound.master, 0.0..=1.0).text("Overall volume")).changed();
+            *changed |= ui.add(egui::Slider::new(&mut cfg.sound.keypad, 0.0..=1.0).text("Keypad tones")).changed();
+            *changed |= ui.add(egui::Slider::new(&mut cfg.sound.siren, 0.0..=1.0).text("Siren volume")).changed();
+            *changed |= ui.checkbox(&mut cfg.lan.siren, "Play the host siren here").changed();
+            let devices = audio.devices();
+            *changed |= audio_device_picker(ui, "Keypad output", &mut cfg.sound.keypad_output, "System default", &devices.outputs);
+            *changed |= audio_device_picker(ui, "Siren output", &mut cfg.sound.siren_output, "Same as keypad", &devices.outputs);
+            return;
+        }
         if view.model == Model::Vista20p {
             section(ui, "Keypad trouble");
             *changed |= ui.checkbox(&mut cfg.sound.vista_trouble_sound, "Play repeating trouble beeps").changed();
@@ -898,7 +1039,7 @@ impl SettingsView {
             version.push_str(&format!(" · Experimental {build}"));
         }
         let version_row = ui.add_enabled(
-            !view.armed,
+            !view.armed && engine.lan.mode != crate::lan::Mode::Keypad,
             egui::Button::new(version).min_size(egui::vec2(148.0, 30.0)),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)

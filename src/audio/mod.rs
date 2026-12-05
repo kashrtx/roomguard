@@ -41,7 +41,7 @@ use cpal::{FromSample, SizedSample};
 use crate::engine::types::SirenModel;
 use crate::util;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Pattern {
     Off,
     Steady,
@@ -53,7 +53,7 @@ pub enum Pattern {
     ShortShortLong { short_ms: u16, gap_ms: u16, long_ms: u16 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BellPattern {
     Off,
     Steady,
@@ -69,7 +69,7 @@ pub enum KeypadVoice {
     Vista6160,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChimeKind {
     Beeps(u8),
     BingBing,

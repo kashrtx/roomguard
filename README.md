@@ -104,6 +104,10 @@ Open **Layout** in the top bar to show or hide **Camera & zones** and **Monitori
 
 Turn on **Lock keypad view when armed** to switch to the keypad automatically when arming begins. The sidebars and setup controls stay hidden until you disarm by touch or keyboard. Monitoring and notifications keep running in keypad view.
 
+## Network keypads
+
+One desktop can host the alarm for the rest of the network. Join from another computer or an Android phone or tablet to use the same panel, timers, and zone status. The host approves devices and manages Home Assistant and camera assignments. [LAN and Android setup](docs/NETWORK_KEYPADS.md)
+
 ## Security and recovery
 
 VISTA trouble beeps are muted by default. The keypad, trouble notice, and event history still show the fault. Use **Play trouble beeps** on the notice or **Settings → Sound** to restore the original cadence. Entry tones, chimes, and alarm sounders still work.

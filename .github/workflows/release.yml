@@ -100,8 +100,24 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/*
 
+  android:
+    name: Verify Android APK build
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/experimental/roomguard'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build unsigned APK for verification
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          android/build-apk.sh "$RUNNER_TEMP/roomguard-android-unsigned.apk"
+          unzip -tq "$RUNNER_TEMP/roomguard-android-unsigned.apk"
+
   publish:
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -118,6 +134,7 @@ jobs:
           name: RoomGuard ${{ github.ref_name }}
           body_path: notes.md
           files: dist/*
+          draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
 
       - uses: softprops/action-gh-release@v2

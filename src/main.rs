@@ -23,6 +23,7 @@ mod theme;
 mod update;
 mod util;
 mod recovery;
+mod lan;
 mod views;
 mod vision;
 

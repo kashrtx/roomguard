@@ -183,13 +183,19 @@ impl RoomGuardApp {
         let audio = audio::start();
         let (tx, rx) = mpsc::channel();
         let notify = notify::start(tx.clone());
-        let cam = vision::start(cfg.camera.clone(), tx.clone(), ctx.clone());
+        let mut camera_cfg = cfg.camera.clone();
+        if cfg.lan.mode == crate::lan::Mode::Keypad {
+            camera_cfg.faces = false;
+            camera_cfg.face_disarm = false;
+            camera_cfg.enabled &= cfg.lan.share_camera;
+        }
+        let cam = vision::start(camera_cfg, tx.clone(), ctx.clone());
         let engine = engine::start(cfg.clone(), tx, rx, audio.clone(), cam.clone(), notify, ctx.clone());
         let updater = Updater::new();
         if cfg.check_updates && cfg.setup_done && shots.is_none() {
             updater.check(&ctx);
         }
-        let setup = if cfg.setup_done { None } else { Some(SetupView::new(&cfg)) };
+        let setup = if cfg.setup_done || cfg.lan.mode == crate::lan::Mode::Keypad { None } else { Some(SetupView::new(&cfg)) };
         let lights = if cfg.ui.lights_on { 1.0 } else { 0.0 };
         let right_tab = cfg.ui.right_tab.min(1);
         let applied_autostart = autostart::is_enabled();
@@ -315,7 +321,7 @@ impl RoomGuardApp {
                                     };
                                     ui.label(theme::muted(badge));
                                 }
-                                if view.armed && self.cfg.operator.quiet_intrusion {
+                                if view.armed && self.cfg.operator.quiet_intrusion && self.engine.lan.mode != crate::lan::Mode::Keypad {
                                     ui.label(theme::muted("Quiet intrusion"));
                                 }
                                 if !view.status_detail.is_empty() {
@@ -379,14 +385,14 @@ impl RoomGuardApp {
                             *changed = true;
                         }
                         ui.add_space(6.0);
-                        let cover_open = match self.cfg.model {
+                        let cover_open = match view.model {
                             Model::Pc1550 => self.cfg.ui.door_open_1550,
                             Model::Pc1832 => self.cfg.ui.door_open_5500,
                             Model::Vista20p => self.cfg.ui.door_open_6160,
                         };
                         let cover_label = if cover_open { "Close cover" } else { "Open cover" };
                         if ui.button(RichText::new(cover_label).size(12.5)).clicked() {
-                            match self.cfg.model {
+                            match view.model {
                                 Model::Pc1550 => self.cfg.ui.door_open_1550 = !self.cfg.ui.door_open_1550,
                                 Model::Pc1832 => self.cfg.ui.door_open_5500 = !self.cfg.ui.door_open_5500,
                                 Model::Vista20p => self.cfg.ui.door_open_6160 = !self.cfg.ui.door_open_6160,
@@ -395,6 +401,10 @@ impl RoomGuardApp {
                             *changed = true;
                         }
                         ui.add_space(6.0);
+                        if self.engine.lan.mode == crate::lan::Mode::Keypad {
+                            ui.label(theme::muted("Network keypad"));
+                            return;
+                        }
                         let armed = view.armed;
                         let resp = ui
                             .add_enabled_ui(!armed, |ui| {
@@ -416,6 +426,33 @@ impl RoomGuardApp {
                             resp.on_disabled_hover_text("Disarm first to switch panels");
                         }
                     });
+                });
+            });
+    }
+
+    fn network_zones(&mut self, ctx: &egui::Context, view: &View, changed: &mut bool) {
+        let width = (ctx.screen_rect().width() * 0.31).clamp(180.0, 330.0);
+        egui::SidePanel::left("network-zones").exact_width(width).resizable(false)
+            .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::same(12.0)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(theme::heading("Host zones"));
+                    for zone in &view.zones {
+                        if zone.kind == crate::engine::types::ZoneKind::Null { continue; }
+                        let (status, color) = if zone.alarm { ("Alarm", theme::RED) }
+                        else if zone.fault || zone.tamper { ("Trouble", theme::AMBER) }
+                        else if zone.bypassed { ("Bypassed", theme::AMBER) }
+                        else if zone.open { ("Open", theme::AMBER) }
+                        else { ("Closed", theme::GREEN) };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{:02}  {}", zone.num, zone.label));
+                            ui.label(RichText::new(status).color(color));
+                        });
+                    }
+                    if self.cfg.lan.share_camera && self.cfg.camera.enabled {
+                        ui.separator();
+                        self.camera_view.ui(ui, &self.cam, &mut self.cfg.camera, view, changed, self.cfg.ui.show_motion, self.cfg.ui.show_tracks);
+                    }
                 });
             });
     }
@@ -861,7 +898,7 @@ impl RoomGuardApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
-            if view.armed && self.shots.is_none() {
+            if view.armed && self.shots.is_none() && self.engine.lan.mode != crate::lan::Mode::Keypad {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -889,7 +926,7 @@ impl RoomGuardApp {
         self.input.sync_doors(ctx, self.cfg.ui.door_open_1550, self.cfg.ui.door_open_5500, self.cfg.ui.door_open_6160);
 
         let mut changed = false;
-        let layout_locked = view.armed && self.cfg.ui.lock_layout_while_armed;
+        let layout_locked = view.armed && self.cfg.ui.lock_layout_while_armed && self.engine.lan.mode != crate::lan::Mode::Keypad;
         if layout_locked {
             self.settings.open = false;
         }
@@ -903,11 +940,15 @@ impl RoomGuardApp {
         }
         let keypad_only = layout_locked || self.cfg.ui.keypad_only;
         if !keypad_only && self.cfg.ui.show_camera_sidebar {
-            self.left_panel(ctx, &view, &mut changed);
+            if self.engine.lan.mode == crate::lan::Mode::Keypad {
+                self.network_zones(ctx, &view, &mut changed);
+            } else {
+                self.left_panel(ctx, &view, &mut changed);
+            }
         } else {
             self.camera_view.draw = views::camera::Draw::Off;
         }
-        if !keypad_only && self.cfg.ui.show_monitoring_sidebar {
+        if !keypad_only && self.cfg.ui.show_monitoring_sidebar && self.engine.lan.mode != crate::lan::Mode::Keypad {
             self.right_panel(ctx, &view);
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::BG)).show(ctx, |ui| {
@@ -921,6 +962,7 @@ impl RoomGuardApp {
             && self.shots.is_none()
             && !view.armed
             && self.cfg.camera.enabled
+            && (self.engine.lan.mode != crate::lan::Mode::Keypad || self.cfg.lan.share_camera)
             && self.cfg.camera.device != vision::DEMO_DEVICE
         {
             let ready_for_calib = self
@@ -988,6 +1030,9 @@ impl RoomGuardApp {
         }
         if setup_done {
             self.setup = None;
+            if self.cfg.lan.mode != self.engine.lan.mode {
+                self.want_restart = true;
+            }
             if self.cfg.check_updates {
                 self.updater.check(ctx);
             }

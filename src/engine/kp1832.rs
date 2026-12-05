@@ -387,7 +387,7 @@ impl Panel {
         if t & tb::FTC != 0 {
             v.push((4, "Fail to Comm"));
         }
-        if t & (tb::ZONE_FAULT | tb::HOME_SENSOR) != 0 {
+        if t & (tb::ZONE_FAULT | tb::HOME_SENSOR | tb::LAN_SENSOR) != 0 {
             v.push((5, "Zone Fault"));
         }
         if t & tb::ZONE_TAMPER != 0 {
@@ -449,7 +449,7 @@ impl Panel {
                 self.key_beep();
                 KpMode::Troubles { idx: 0, sub: 1, mem: false }
             }
-            Key::Digit(5) if sub == 0 && self.troubles & (tb::ZONE_FAULT | tb::HOME_SENSOR) != 0 => {
+            Key::Digit(5) if sub == 0 && self.troubles & (tb::ZONE_FAULT | tb::HOME_SENSOR | tb::LAN_SENSOR) != 0 => {
                 self.key_beep();
                 KpMode::Troubles { idx: 0, sub: 5, mem: false }
             }

@@ -660,6 +660,25 @@ impl Panel {
         }
     }
 
+    pub(crate) fn vista_network_command(&mut self, code: &str, command: u8, now: Instant) {
+        if !matches!(self.vista_mode, VistaKp::Normal | VistaKp::NightWait { .. }) || !matches!(command, 1 | 2 | 3 | 4 | 7) {
+            return;
+        }
+        if code.is_empty() && command != 1 {
+            self.vista_mode = self.kv_command(String::new(), 0, true, Key::Digit(command), now);
+            return;
+        }
+        let Some(slot) = self.match_code(code).filter(|slot| slot != "inst") else {
+            self.bad_code(now);
+            return;
+        };
+        let user = eeprom::slot_user(&slot);
+        self.bad_codes = 0;
+        self.last_entered_code = Some(code.to_owned());
+        self.vista_mode = self.kv_command(slot, user, false, Key::Digit(command), now);
+        self.last_entered_code = None;
+    }
+
     fn kv_command(&mut self, slot: String, user: u8, quick: bool, key: Key, now: Instant) -> VistaKp {
         if quick {
             match key {
@@ -2580,7 +2599,7 @@ impl Panel {
         // Collect all active trouble/CHECK conditions so multiple simultaneous troubles
         // cycle cleanly every 2.5 s on the 6160V just like real VISTA-20P 0xF7 packets.
         let mut trouble_screens: Vec<(String, String)> = Vec::new();
-        if (self.troubles & (tb::ZONE_FAULT | tb::ZONE_TAMPER | tb::HOME_SENSOR)) != 0 {
+        if (self.troubles & (tb::ZONE_FAULT | tb::ZONE_TAMPER | tb::HOME_SENSOR | tb::LAN_SENSOR)) != 0 {
             for z in 1..=self.n() {
                 let cam_fault = self.camera_zone.get(z - 1).copied().unwrap_or(false) && self.violated(z);
                 if cam_fault || self.zones[z - 1].fault || self.zones[z - 1].tamper {

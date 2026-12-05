@@ -123,7 +123,7 @@ pub enum ArmMode {
     Stay,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Led {
     Off,
     On,
@@ -142,7 +142,7 @@ impl Led {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum H24 {
     Burglary,
     BellBuzzer,
@@ -164,7 +164,7 @@ pub enum H24 {
     CarbonMonoxide,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoneKind {
     Null,
     Delay1,
@@ -321,7 +321,7 @@ impl AlarmKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StatusKind {
     Ready,
     NotReady,
@@ -333,7 +333,7 @@ pub enum StatusKind {
     Lockout,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ZoneView {
     pub num: u8,
     pub label: String,

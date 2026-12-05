@@ -74,6 +74,12 @@ impl SetupView {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(w, 8.0), egui::Sense::hover());
                         ui.painter().rect_filled(r, 4.0, if i <= self.step { theme::GREEN } else { theme::LINE });
                     }
+                    if self.step == 0 && ui.button("Join as network keypad").clicked() {
+                        cfg.lan.mode = crate::lan::Mode::Keypad;
+                        cfg.camera.enabled = false;
+                        *changed = true;
+                        finished = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(theme::muted(format!("Step {} of {}", self.step + 1, STEPS)));
                     });

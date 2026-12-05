@@ -1,0 +1,376 @@
+package org.roomguard.keypad;
+
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import org.json.JSONObject;
+import org.json.JSONArray;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+final class LanClient {
+    interface Listener {
+        void changed();
+        void error(String message);
+    }
+    interface Discovery { void found(List<Host> hosts); }
+    static final class Host {
+        final String name, address, fingerprint;
+        Host(String name, String address, String fingerprint) {
+            this.name = name; this.address = address; this.fingerprint = fingerprint;
+        }
+        @Override public String toString() { return name + "  ·  " + address; }
+    }
+    static final class State {
+        final JSONObject panel;
+        final long arrived, deadline;
+        State(JSONObject panel, long arrived, long deadline) {
+            this.panel = panel; this.arrived = arrived; this.deadline = deadline;
+        }
+        boolean fresh() { return SystemClock.elapsedRealtime() - arrived < 1700; }
+    }
+    private static final class Key {
+        final int key;
+        final long epoch, at;
+        Key(int key, long epoch) {
+            this.key = key; this.epoch = epoch; this.at = SystemClock.elapsedRealtime();
+        }
+    }
+
+    private static final int DISCOVERY = 37854;
+    private static final int PANEL = 37855;
+    private static final int MAX = 24 * 1024;
+    private static final String KEY_ALIAS = "roomguard.lan.pairing";
+    private final SharedPreferences preferences;
+    private final Handler ui;
+    private final Listener listener;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ArrayBlockingQueue<Key> keys = new ArrayBlockingQueue<>(24);
+    private final AtomicInteger generation = new AtomicInteger();
+    private volatile Socket socket;
+    private volatile State state;
+    private volatile String message = "Choose a network host or use the standalone keypad.";
+    private volatile boolean connecting;
+
+    LanClient(SharedPreferences preferences, Handler ui, Listener listener) {
+        this.preferences = preferences; this.ui = ui; this.listener = listener;
+    }
+
+    State state() { return state; }
+    String message() { return message; }
+    boolean pairing() { return connecting; }
+    boolean paired() { return preferences.contains("pairing"); }
+    boolean key(int value) {
+        State current = state;
+        return current != null && current.fresh() && paired()
+            && keys.offer(new Key(value, current.panel.optLong("epoch")));
+    }
+    void start() {
+        if (!paired()) return;
+        int id = generation.incrementAndGet();
+        worker.execute(() -> reconnect(id));
+    }
+    void stop() {
+        generation.incrementAndGet();
+        Socket old = socket;
+        if (old != null) try { old.close(); } catch (IOException ignored) { }
+        keys.clear();
+        State previous = state;
+        if (previous != null) state = new State(previous.panel, -10000, -1);
+        connecting = false;
+    }
+    void dispose() { stop(); worker.shutdownNow(); }
+    void forget() {
+        stop();
+        preferences.edit().remove("pairing").apply();
+        state = null;
+        status("Choose a network host or use the standalone keypad.");
+    }
+    void cancelJoin() {
+        if (!connecting) return;
+        stop();
+        status("Pairing canceled.");
+        start();
+    }
+
+    void pair(String address, String link, String deviceName) {
+        String[] parts = link.trim().toLowerCase(Locale.ROOT).split("-", -1);
+        if (parts.length != 3 || !parts[0].equals("rg1")
+                || !parts[1].matches("[a-f0-9]{32}") || !parts[2].matches("[a-f0-9]{32}")) {
+            ui.post(() -> listener.error("Paste the complete RG1 link code from the host."));
+            return;
+        }
+        stop();
+        connecting = true;
+        int id = generation.incrementAndGet();
+        status("Contacting the host…");
+        worker.execute(() -> {
+            try (Wire wire = connect(address, parts[1], id)) {
+                JSONObject reply = wire.call(new JSONObject().put("type", "pair").put("code", parts[2])
+                    .put("name", deviceName.trim()).put("camera", false));
+                long end = SystemClock.elapsedRealtime() + 180000;
+                while (live(id) && SystemClock.elapsedRealtime() < end && reply.optString("type").equals("pending")) {
+                    status("Approve this keypad on your RoomGuard host.");
+                    Thread.sleep(550);
+                    reply = wire.call(new JSONObject().put("type", "wait"));
+                }
+                if (!live(id)) return;
+                if (!reply.optString("type").equals("joined") || !parts[1].equals(reply.optString("fingerprint")))
+                    throw new IOException(reply.optString("message", "The host did not approve this keypad."));
+                JSONObject credential = new JSONObject().put("fingerprint", parts[1]).put("address", address)
+                    .put("device", reply.getString("device")).put("token", reply.getString("token"));
+                save(credential);
+                connecting = false;
+                status("Pairing approved.");
+            } catch (Exception e) {
+                if (live(id)) {
+                    connecting = false;
+                    status("Pairing unsuccessful.");
+                    ui.post(() -> listener.error(message(e)));
+                }
+            }
+            if (live(id) && paired()) reconnect(id);
+        });
+    }
+
+    void discover(Discovery callback) {
+        Thread thread = new Thread(() -> {
+            List<Host> hosts = find();
+            ui.post(() -> callback.found(hosts));
+        }, "roomguard-discovery");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void reconnect(int id) {
+        JSONObject credential;
+        try { credential = load(); }
+        catch (Exception error) {
+            if (live(id)) status("Saved pairing could not be opened. Forget it and pair again.");
+            return;
+        }
+        if (credential == null) return;
+        String address = credential.optString("address");
+        String pin = credential.optString("fingerprint");
+        while (live(id)) {
+            try (Wire wire = connect(address, pin, id)) {
+                JSONObject response = wire.call(new JSONObject().put("type", "login")
+                    .put("device", credential.getString("device")).put("token", credential.getString("token")));
+                if (response.optString("type").equals("error")) {
+                    status(response.optString("message", "Pair this keypad again."));
+                    return;
+                }
+                if (!response.optString("type").equals("ready")) throw new IOException("Host did not accept this keypad.");
+                status("Connected to RoomGuard");
+                keys.clear();
+                JSONObject panel = null;
+                long revision = 0, epoch = 0;
+                while (live(id)) {
+                    long before = SystemClock.elapsedRealtime();
+                    JSONArray pending = new JSONArray();
+                    Key key;
+                    while (pending.length() < 10 && (key = keys.poll()) != null)
+                        if (key.epoch == epoch && before - key.at < 650) pending.put(key.key);
+                    JSONObject reply = wire.call(new JSONObject().put("type", "poll").put("revision", revision)
+                        .put("epoch", epoch).put("keys", pending).put("camera", JSONObject.NULL));
+                    if (!live(id)) return;
+                    if (reply.optString("type").equals("error")) {
+                        status(reply.optString("message", "Keypad connection ended."));
+                        return;
+                    }
+                    if (!reply.optString("type").equals("state")) throw new IOException("Invalid host update.");
+                    long now = SystemClock.elapsedRealtime();
+                    JSONObject next = reply.optJSONObject("panel");
+                    if (next != null) panel = next;
+                    if (panel != null) {
+                        revision = panel.optLong("revision");
+                        epoch = panel.optLong("epoch");
+                        long left = reply.optLong("remaining_ms", -1);
+                        state = new State(panel, now, left < 0 ? -1 : now + Math.max(0, left - (now - before) / 2));
+                        if (next != null) ui.post(listener::changed);
+                    }
+                    Thread.sleep(110);
+                }
+            } catch (Exception e) {
+                if (!live(id)) return;
+                keys.clear();
+                State previous = state;
+                if (previous != null) state = new State(previous.panel, -10000, -1);
+                status("Host disconnected · reconnecting");
+                for (Host host : find()) {
+                    if (pin.equals(host.fingerprint)) { address = host.address; break; }
+                }
+                try { Thread.sleep(1100); } catch (InterruptedException stop) { return; }
+            }
+        }
+    }
+
+    private boolean live(int id) { return generation.get() == id; }
+    private void status(String text) { message = text; ui.post(listener::changed); }
+    private static String message(Exception e) { return e.getMessage() == null ? "Could not reach the host." : e.getMessage(); }
+
+    private Wire connect(String address, String pin, int id) throws Exception {
+        if (!live(id)) throw new IOException("Connection canceled.");
+        InetAddress ip = localAddress(address);
+        TrustManager[] pinned = { new X509TrustManager() {
+            @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            @Override public void checkClientTrusted(X509Certificate[] cert, String auth) throws CertificateException {
+                throw new CertificateException("Client certificates are not used.");
+            }
+            @Override public void checkServerTrusted(X509Certificate[] cert, String auth) throws CertificateException {
+                try {
+                    if (cert.length == 0) throw new CertificateException("Host certificate is missing.");
+                    byte[] digest = MessageDigest.getInstance("SHA-256").digest(cert[0].getEncoded());
+                    if (!MessageDigest.isEqual(Arrays.copyOf(digest, 16), hex(pin))) {
+                        throw new CertificateException("The host fingerprint does not match the link code.");
+                    }
+                } catch (Exception error) {
+                    throw new CertificateException(error);
+                }
+            }
+        } };
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, pinned, null);
+        SSLSocket secure = (SSLSocket) context.getSocketFactory().createSocket();
+        socket = secure;
+        try {
+            secure.setTcpNoDelay(true);
+            secure.setSoTimeout(2600);
+            secure.connect(new InetSocketAddress(ip, PANEL), 1600);
+            if (!live(id)) throw new IOException("Connection canceled.");
+            secure.startHandshake();
+            return new Wire(secure);
+        } catch (Exception error) {
+            secure.close();
+            throw error;
+        }
+    }
+
+    private static InetAddress localAddress(String address) throws Exception {
+        String value = address.trim();
+        if (!value.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}"))
+            throw new IOException("Enter the host’s local IPv4 address.");
+        InetAddress ip = InetAddress.getByName(value);
+        if (!ip.isSiteLocalAddress() && !ip.isLinkLocalAddress() && !ip.isLoopbackAddress())
+            throw new IOException("The host must be on your local network.");
+        return ip;
+    }
+    private static List<Host> find() {
+        List<Host> found = new ArrayList<>();
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setBroadcast(true);
+            socket.setSoTimeout(130);
+            byte[] query = "RoomGuard discover 1".getBytes(StandardCharsets.US_ASCII);
+            socket.send(new DatagramPacket(query, query.length, InetAddress.getByName("255.255.255.255"), DISCOVERY));
+            long end = SystemClock.elapsedRealtime() + 550;
+            HashSet<String> seen = new HashSet<>();
+            while (SystemClock.elapsedRealtime() < end && found.size() < 20) {
+                byte[] body = new byte[512];
+                DatagramPacket packet = new DatagramPacket(body, body.length);
+                try {
+                    socket.receive(packet);
+                    JSONObject response = new JSONObject(new String(body, 0, packet.getLength(), StandardCharsets.UTF_8));
+                    String address = packet.getAddress().getHostAddress();
+                    String pin = response.optString("fingerprint");
+                    if (pin.matches("[a-f0-9]{32}") && seen.add(address + pin)) {
+                        String label = response.optString("name", "RoomGuard");
+                        found.add(new Host(label.substring(0, Math.min(label.length(), 40)), address, pin));
+                    }
+                } catch (Exception ignored) { }
+            }
+        } catch (IOException ignored) { }
+        return found;
+    }
+
+    private void save(JSONObject credential) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, deviceKey());
+        byte[] encrypted = cipher.doFinal(credential.toString().getBytes(StandardCharsets.UTF_8));
+        if (!preferences.edit().putString("pairing", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP)
+            + "." + Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit()) {
+            throw new IOException("Pairing could not be saved on this device.");
+        }
+    }
+    private JSONObject load() throws Exception {
+        String actor = preferences.getString("pairing", null);
+        if (actor == null) return null;
+        String[] parts = actor.split("\\.", 2);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, deviceKey(), new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
+        return new JSONObject(new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8));
+    }
+    private static SecretKey deviceKey() throws Exception {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (store.containsAlias(KEY_ALIAS)) return (SecretKey) store.getKey(KEY_ALIAS, null);
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+        return generator.generateKey();
+    }
+    private static byte[] hex(String s) throws IOException {
+        if (!s.matches("[a-f0-9]{32}")) throw new IOException("Invalid host fingerprint.");
+        byte[] bytes = new byte[16];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) Integer.parseInt(s.substring(i*2, i*2+2), 16);
+        return bytes;
+    }
+
+    private static final class Wire implements AutoCloseable {
+        final SSLSocket socket;
+        final BufferedInputStream input;
+        Wire(SSLSocket socket) throws IOException {
+            this.socket = socket;
+            input = new BufferedInputStream(socket.getInputStream());
+        }
+        JSONObject call(JSONObject message) throws Exception {
+            byte[] data = message.toString().getBytes(StandardCharsets.UTF_8);
+            if (data.length >= MAX) throw new IOException("Network update is too large.");
+            socket.getOutputStream().write(data);
+            socket.getOutputStream().write('\n');
+            socket.getOutputStream().flush();
+            ByteArrayOutputStream line = new ByteArrayOutputStream();
+            for (int i = 0; i < MAX; i++) {
+                int next = input.read();
+                if (next < 0) throw new IOException("Host closed the connection.");
+                if (next == '\n') return new JSONObject(line.toString("UTF-8"));
+                line.write(next);
+            }
+            throw new IOException("Host update exceeded the allowed size.");
+        }
+        @Override public void close() throws IOException { socket.close(); }
+    }
+}
