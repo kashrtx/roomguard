@@ -197,9 +197,14 @@ try:
     tap('Settings')
     tap_scrolling('Join a RoomGuard host')
     print('Opened Android pairing settings.',flush=True)
-    # Android's emulator virtual Wi-Fi does not reliably forward broadcasts.
-    # 10.0.2.2 routes to the runner's desktop application without changing the APK.
-    type_text('Host IPv4 address','10.0.2.2')
+    # Both discovery and manual entry are supported. The emulator routes 10.0.2.2
+    # to the runner's desktop host and may already have filled it in via discovery.
+    entered_address = next(node for node in elements() if node.get('class') == 'android.widget.EditText').get('text')
+    if entered_address == '10.0.2.2':
+        print('Android found the desktop host through discovery.', flush=True)
+    else:
+        assert entered_address in ('', 'Host IPv4 address'), 'Unexpected host selected: ' + str(entered_address)
+        type_text('Host IPv4 address', '10.0.2.2')
     wrong = '000001' if code == '000000' else '000000'
     type_text('Six-digit pairing code', wrong)
     tap('Request approval')

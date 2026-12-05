@@ -1177,6 +1177,15 @@ mod tests {
         assert_eq!(host.display().pending[0].id, pending.info.id);
         assert!(host.display().invite.is_none());
         assert!(begin_join(&host, &salt, "Replay", false, Ipv4Addr::LOCALHOST).is_err());
+        host.invite();
+        let expired_salt = {
+            let mut state = host.state();
+            let invite = state.invite.as_mut().unwrap();
+            invite.end = Instant::now() - Duration::from_secs(1);
+            invite.salt
+        };
+        assert!(host.display().invite.is_none());
+        assert!(begin_join(&host, &expired_salt, "Expired", false, Ipv4Addr::LOCALHOST).is_err());
     }
 
     #[test]
