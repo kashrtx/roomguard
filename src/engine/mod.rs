@@ -101,7 +101,7 @@ pub enum EngineMsg {
     TestHaOutput { entity_id: String, on: bool, auto_off_secs: Option<u64> },
     SilenceHaSiren,
     ResetLearnedHaTimers,
-    LanInput { device: String, generation: u64, epoch: u64, keys: Vec<u8>, sensor_changed: bool },
+    LanInput { device: String, generation: u64, epoch: u64, revision: u64, keys: Vec<u8>, sensor_changed: bool },
     Shutdown,
 }
 
@@ -380,10 +380,17 @@ fn load_panel(model: Model, cfg: &AppConfig, now: Instant) -> Panel {
     p
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeypadInputPhase {
+    Panel(StatusKind),
+    VistaAlarmMemory,
+}
+
 struct Engine {
     lan: lan::Handle,
     lan_epoch: u64,
-    lan_marker: Option<(Model, StatusKind, bool)>,
+    lan_marker: Option<(Model, KeypadInputPhase, bool)>,
+    lan_memory_revision: Option<u64>,
     lan_inputs: std::collections::HashMap<String, KeypadDigits>,
     lan_cameras: Vec<lan::CameraZone>,
     lan_camera_at: Option<Instant>,
@@ -473,6 +480,7 @@ impl Engine {
             lan,
             lan_epoch: 0,
             lan_marker: None,
+            lan_memory_revision: None,
             lan_inputs: Default::default(),
             lan_cameras: Vec::new(),
             lan_camera_at: None,
@@ -689,15 +697,29 @@ impl Engine {
             StatusKind::NotReady => StatusKind::Ready,
             other => other,
         };
-        let marker = (self.panel.model, status, self.panel.is_programming());
+        let phase = if status == StatusKind::Ready && self.panel.vista_waiting_for_alarm_clear() {
+            KeypadInputPhase::VistaAlarmMemory
+        } else {
+            KeypadInputPhase::Panel(status)
+        };
+        let marker = (self.panel.model, phase, self.panel.is_programming());
         if self.lan_marker != Some(marker) {
+            // The second VISTA OFF can start before a keypad receives the disarmed
+            // snapshot. Keep its input epoch across the first OFF only.
+            let awaiting_second_off = phase == KeypadInputPhase::VistaAlarmMemory
+                && matches!(self.lan_marker, Some((Model::Vista20p, KeypadInputPhase::Panel(
+                    StatusKind::Alarm | StatusKind::Armed | StatusKind::Entry | StatusKind::Exit | StatusKind::Ready
+                ), false)));
+            if !awaiting_second_off {
+                self.lan_epoch = self.lan_epoch.wrapping_add(1);
+            }
             self.lan_marker = Some(marker);
-            self.lan_epoch = self.lan_epoch.wrapping_add(1);
+            self.lan_memory_revision = None;
             self.lan_inputs.clear();
         }
     }
 
-    fn network_input(&mut self, id: String, generation: u64, epoch: u64, keys: Vec<u8>, now: Instant) {
+    fn network_input(&mut self, id: String, generation: u64, epoch: u64, revision: u64, keys: Vec<u8>, now: Instant) {
         self.refresh_lan_epoch(now);
         if epoch != self.lan_epoch || self.panel.following_panel || self.panel.is_programming() {
             return;
@@ -709,11 +731,18 @@ impl Engine {
             // waits for a deliberate release before emitting one.
             if let Some(emergency) = match key { 12 => Some(Key::Fire), 13 => Some(Key::Aux), 14 => Some(Key::Panic), _ => None } {
                 self.panel.keyboard_emergency(emergency, Some(Duration::from_millis(model.hold_ms() as u64)), now);
-            } else if !self.panel.lockout_until.is_some_and(|until| now < until) {
+            } else {
+                if self.panel.lockout_until.is_some_and(|until| now < until) { continue; }
                 let input = self.lan_inputs.entry(id.clone()).or_default();
-                if let Some(action) = input.push(generation, key, model, digits, now) {
-                    self.panel.network_action(action, now);
+                let Some(action) = input.push(generation, key, model, digits, now) else { continue; };
+                // A keypad still showing the pre-OFF state may finish clearing
+                // memory. Other commands require the post-OFF snapshot.
+                let awaiting_off = matches!(self.lan_marker, Some((_, KeypadInputPhase::VistaAlarmMemory, _)));
+                let saw_disarm = self.lan_memory_revision.is_some_and(|first| revision >= first);
+                if awaiting_off && !saw_disarm && !matches!(&action, NetworkAction::Code(_, Some(1)) | NetworkAction::Status) {
+                    continue;
                 }
+                self.panel.network_action(action, now);
             }
             self.refresh_lan_epoch(now);
             if self.lan_epoch != epoch {
@@ -734,13 +763,13 @@ impl Engine {
     fn handle(&mut self, msg: EngineMsg) -> bool {
         let now = Instant::now();
         match msg {
-            EngineMsg::LanInput { device, generation, epoch, keys, sensor_changed } => {
+            EngineMsg::LanInput { device, generation, epoch, revision, keys, sensor_changed } => {
                 if self.lan.authorized(&device, generation) {
                     if sensor_changed {
                         self.refresh_lan_cameras(now);
                     }
                     if !keys.is_empty() {
-                        self.network_input(device, generation, epoch, keys, now);
+                        self.network_input(device, generation, epoch, revision, keys, now);
                     }
                 }
             }
@@ -2808,7 +2837,10 @@ impl Engine {
             let mut snapshot = lan::Snapshot::new(&view, self.lan_epoch, p.sounder_sent, p.bell_sent, p.buzzer, self.lan_cue);
             snapshot.audio = self.lan_audio.iter().cloned().collect();
             snapshot.voice_level = p.vista_voice_level;
-            self.lan.snapshot(snapshot, deadline);
+            let revision = self.lan.snapshot(snapshot, deadline);
+            if matches!(self.lan_marker, Some((_, KeypadInputPhase::VistaAlarmMemory, _))) {
+                self.lan_memory_revision.get_or_insert(revision);
+            }
         }
         if let Ok(mut v) = self.view.lock() {
             *v = Arc::new(view);
@@ -3036,6 +3068,133 @@ fn run_network_keypad(
 #[cfg(test)]
 mod network_tests {
     use super::*;
+
+    fn network_engine(model: Model, now: Instant) -> Engine {
+        let mut cfg = AppConfig { model, ..AppConfig::default() };
+        cfg.camera.enabled = false;
+        cfg.home_assistant.enabled = false;
+        let ctx = egui::Context::default();
+        let (tx, _events) = std::sync::mpsc::channel();
+        let (memo, _commands) = std::sync::mpsc::channel();
+        let mut lan = lan::start(&cfg.lan, tx.clone(), ctx.clone());
+        // Publish host snapshots using the in-memory handle, without binding LAN ports.
+        lan.mode = LanMode::Host;
+        let cam = crate::vision::start(cfg.camera.clone(), tx.clone(), ctx.clone());
+        let mut engine = Engine::new(
+            cfg, crate::audio::start(), cam, notify::start(tx.clone()), ctx,
+            Arc::new(Mutex::new(Arc::new(View::default()))), memo, ha::start(tx), lan,
+        );
+        engine.panel = Panel::new(model, PanelSave::fresh(model), Vec::new(), "Tester".into(), false, now);
+        engine
+    }
+
+    fn remote(engine: &mut Engine, station: &str, epoch: u64, keys: &[u8], now: Instant) {
+        engine.network_input(station.into(), 1, epoch, 0, keys.to_vec(), now);
+    }
+
+    #[test]
+    fn vista_remote_off_keeps_the_next_code_and_publishes_both_stages() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        assert!(engine.panel.arm(panel::ArmHow::MaxKey, 2, now));
+        let alarm_at = now + Duration::from_secs(90);
+        engine.panel.tick(alarm_at, 0);
+        engine.panel.trigger(AlarmKind::Burglary, 2, true, true, alarm_at);
+        engine.panel.tick(alarm_at, 0);
+        engine.publish(alarm_at, 0);
+        let original_epoch = engine.lan_epoch;
+        assert_ne!(engine.panel.bell_sent, BellPattern::Off);
+
+        remote(&mut engine, "wall keypad", original_epoch, &[1, 2, 3, 4], alarm_at);
+        // The next code begins in the same poll as the first OFF completes.
+        remote(&mut engine, "tablet", original_epoch, &[1, 2, 3, 4, 1, 1, 2], alarm_at);
+        engine.panel.tick(alarm_at, 0);
+        engine.publish(alarm_at, 0);
+        {
+            let view = engine.view.lock().unwrap();
+            assert!(!view.armed && !view.bell);
+            assert!(view.zones[1].alarm, "the first OFF retains the affected zone");
+            assert_eq!(view.status_title, "Disarmed · Alarm memory");
+        }
+        remote(&mut engine, "wall keypad", original_epoch, &[1], alarm_at);
+        assert!(engine.panel.memory_flag, "a different keypad's old partial code must be cleared");
+        remote(&mut engine, "tablet", original_epoch, &[3, 4, 1], alarm_at + Duration::from_millis(120));
+        engine.panel.tick(alarm_at + Duration::from_millis(120), 0);
+        engine.publish(alarm_at + Duration::from_millis(120), 0);
+        let view = engine.view.lock().unwrap();
+        assert!(!view.armed && !view.bell);
+        assert!(!view.zones[1].alarm, "the second OFF must clear the alarm memory");
+        assert!(engine.panel.vista_alarm_mem_zone.is_none());
+        assert!(engine.panel.memory[0].is_empty());
+        assert_ne!(engine.lan_epoch, original_epoch);
+    }
+
+    #[test]
+    fn vista_second_off_cannot_affect_a_new_alarm_and_resets_fire_on_success() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        let off = [1, 2, 3, 4, 1];
+        engine.panel.trigger(AlarmKind::Fire, 6, true, true, now);
+        engine.refresh_lan_epoch(now);
+        let first_epoch = engine.lan_epoch;
+        remote(&mut engine, "tablet", first_epoch, &off, now);
+        assert!(engine.panel.vista_waiting_for_alarm_clear());
+        assert!(engine.panel.fire_reset_until.is_none());
+        remote(&mut engine, "tablet", first_epoch, &[1, 2, 3, 4, 2], now);
+        assert!(engine.panel.exit.is_none(), "a queued arm command must wait until alarm memory is cleared");
+
+        let later = now + Duration::from_secs(1);
+        engine.panel.trigger(AlarmKind::Fire, 6, true, true, later);
+        remote(&mut engine, "tablet", first_epoch, &off, later);
+        assert!(engine.panel.alarm_sounding(later), "an OFF from the prior alarm must not affect a new alarm");
+        let current_epoch = engine.lan_epoch;
+        let two_off = [off, off].concat();
+        remote(&mut engine, "tablet", current_epoch, &two_off, later);
+        assert!(!engine.panel.alarm_sounding(later));
+        assert!(!engine.panel.memory_flag);
+        assert_eq!(engine.panel.fire_reset_until, Some(later + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn vista_remote_can_rearm_after_receiving_the_disarmed_snapshot() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        engine.panel.trigger(AlarmKind::Burglary, 2, true, true, now);
+        engine.publish(now, 0);
+        let epoch = engine.lan_epoch;
+        remote(&mut engine, "tablet", epoch, &[1, 2, 3, 4, 1], now);
+        engine.publish(now, 0);
+        remote(&mut engine, "tablet", epoch, &[1, 2, 3, 4, 3], now);
+        assert!(engine.panel.exit.is_none());
+
+        let revision = engine.lan_memory_revision.unwrap();
+        engine.network_input("tablet".into(), 1, epoch, revision, vec![1, 2, 3, 4, 3], now);
+        assert!(engine.panel.exit.is_some(), "fresh input keeps the normal keypad's arm behavior");
+        assert_ne!(engine.lan_epoch, epoch);
+        assert!(engine.panel.vista_alarm_mem_zone.is_none(), "rearming clears the prior alarm memory");
+    }
+
+    #[test]
+    fn vista_remote_acknowledges_linked_alarm_when_home_assistant_has_no_zone() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        engine.panel.set_panel_link(ha::PanelLink::TwoWay, now);
+        engine.panel.sync_physical_panel(Some(ha::AlarmState::Triggered), true, now);
+        engine.panel.tick(now, 0);
+        engine.publish(now, 0);
+        assert_eq!(engine.view.lock().unwrap().status, StatusKind::Alarm);
+        let epoch = engine.lan_epoch;
+        let off = [1, 2, 3, 4, 1];
+        remote(&mut engine, "tablet", epoch, &off, now);
+        engine.publish(now, 0);
+        assert_eq!(engine.view.lock().unwrap().status_title, "Disarmed · Alarm memory");
+        assert_eq!(engine.panel.vista_alarm_mem_zone, Some((0, AlarmKind::Burglary)));
+        engine.panel.sync_physical_panel(Some(ha::AlarmState::Disarmed), true, now);
+        remote(&mut engine, "tablet", epoch, &off, now);
+        engine.publish(now, 0);
+        assert!(!engine.panel.memory_flag && engine.panel.vista_alarm_mem_zone.is_none());
+        assert_eq!(engine.view.lock().unwrap().status_title, "Ready to arm");
+    }
 
     #[test]
     fn remote_keypads_isolate_codes_and_block_the_vista_programming_key() {

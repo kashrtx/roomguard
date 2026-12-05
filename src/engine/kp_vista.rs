@@ -525,6 +525,7 @@ impl Panel {
                         }
                         self.vista_alarm_mem_zone = Some((zone, kind));
                         self.log(EvKind::Disarm, format!("{} alarm silenced with OFF", kind.label()));
+                        self.out.push(Out::Save);
                     }
                 }
                 // # + 0 + 1: 6160V Voice Message Center — Record memo (up to 2.5 min, 1 stops).
@@ -2650,20 +2651,30 @@ impl Panel {
         plain(&line1, ready)
     }
 
-    /// [Code] + OFF: disarms and silences; a second one clears the memory of
-    /// alarm display (and resets smoke detectors after fire). With nothing to
-    /// disarm it removes any bypasses. Enforces VISTA-20P authority levels.
-    pub(crate) fn vista_off(&mut self, slot: &str, user: u8, now: Instant) {
-        self.vista_code_disarm = None;
-        self.vista_sounder_mute_until = None;
-        self.vista_entry_mute_until = None;
-        let is_armed = self.armed.is_some()
+    fn vista_armed_for_off(&self) -> bool {
+        self.armed.is_some()
             || self.exit.is_some()
             || (self.panel_link == crate::home_assistant::PanelLink::TwoWay
                 && (self.is_on()
                     || self
                         .physical_state
-                        .is_some_and(|s| !matches!(s, crate::home_assistant::AlarmState::Disarmed))));
+                        .is_some_and(|s| !matches!(s, crate::home_assistant::AlarmState::Disarmed))))
+    }
+
+    pub(crate) fn vista_waiting_for_alarm_clear(&self) -> bool {
+        self.model == Model::Vista20p
+            && (self.vista_alarm_mem_zone.is_some() || self.memory_flag)
+            && !self.vista_armed_for_off()
+            && self.entry.is_none()
+            && self.alarms.iter().all(|alarm| alarm.silenced)
+    }
+
+    /// [Code] + OFF disarms and silences. A second OFF clears alarm memory.
+    pub(crate) fn vista_off(&mut self, slot: &str, user: u8, now: Instant) {
+        self.vista_code_disarm = None;
+        self.vista_sounder_mute_until = None;
+        self.vista_entry_mute_until = None;
+        let is_armed = self.vista_armed_for_off();
         let has_live_alarm = self.alarms.iter().any(|a| !a.silenced);
 
         // Enforce VISTA-20P authority levels (User Guide p.28):
@@ -2707,7 +2718,20 @@ impl Panel {
             return;
         }
         if is_armed || has_live_alarm {
-            let alarmed_info = self.alarms.iter().find(|a| a.kind != AlarmKind::Duress).map(|a| (a.zone, a.kind));
+            let alarmed_info = self.alarms.iter().find(|a| a.kind != AlarmKind::Duress)
+                .map(|a| (a.zone, a.kind))
+                .or(self.vista_alarm_mem_zone)
+                .or_else(|| {
+                    (self.physical_state == Some(crate::home_assistant::AlarmState::Triggered)).then(|| {
+                        let zone = self.ha_physical_alarm_zones.first().copied().unwrap_or(0);
+                        let kind = if self.ha_physical_fire {
+                            AlarmKind::Fire
+                        } else {
+                            AlarmKind::Burglary
+                        };
+                        (zone, kind)
+                    })
+                });
             if is_armed {
                 self.disarm(user, now);
             } else {
@@ -2725,6 +2749,8 @@ impl Panel {
             }
             if let Some((z, k)) = alarmed_info {
                 self.vista_alarm_mem_zone = Some((z, k));
+                self.memory_flag = true;
+                if !is_armed { self.out.push(Out::Save); }
                 self.vista_pending_status = None;
                 self.vista_speak(vec!["disarmed".into()]);
             } else {
@@ -2734,6 +2760,7 @@ impl Panel {
             let was_fire = self.vista_alarm_mem_zone.map_or(false, |(_, k)| k.pulsed());
             self.vista_alarm_mem_zone = None;
             self.memory_flag = false;
+            self.memory[0].clear();
             self.alarms.retain(|a| !a.silenced);
             for z in self.zones.iter_mut() {
                 z.alarm = false;
@@ -2747,6 +2774,7 @@ impl Panel {
             }
             self.vista_off_beep();
             self.log_cid(EvKind::Disarm, if was_fire { "Fire alarm memory cleared (smoke detectors reset)" } else { "Alarm memory cleared" }, 406, 'E', user as u16, true);
+            self.out.push(Out::Save);
             self.vista_pending_status = Some(status_at);
         } else {
             let had = self.zones.iter().any(|z| z.bypassed);

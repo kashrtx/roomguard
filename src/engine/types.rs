@@ -256,7 +256,7 @@ impl ZoneKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlarmKind {
     Burglary,
     Fire,

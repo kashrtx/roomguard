@@ -285,7 +285,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         boolean enabled = wall.enabled();
         pruneDialogs();
         boolean keyHeld = keypad.isHeld();
-        boolean sleep = enabled && wall.black(now) && !keyHeld;
+        // Waiting for host approval is part of an active setup session.
+        boolean busy = keyHeld || lan.pairing();
+        boolean sleep = enabled && wall.black(now) && !busy;
         if (sleep && !black) {
             wall.hideMenu();
             closeZones();
@@ -298,14 +300,14 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         keypad.setVisibility(black ? View.INVISIBLE : View.VISIBLE);
         blackout.setVisibility(black ? View.VISIBLE : View.GONE);
         if (!keyHeld) wallDark = enabled && wall.night(now);
-        float brightness = !enabled ? -1f : black ? .01f : wall.dim(now) && !keyHeld ? .09f : wallDark ? .24f : -1f;
+        float brightness = !enabled ? -1f : black ? .01f : wall.dim(now) && !busy ? .09f : wallDark ? .24f : -1f;
         if (appliedBrightness != brightness) {
             WindowManager.LayoutParams attrs = getWindow().getAttributes();
             attrs.screenBrightness = brightness;
             getWindow().setAttributes(attrs);
             appliedBrightness = brightness;
         }
-        int[] offset = wall.offset(now, keyHeld || !enabled || shade != null || !dialogs.isEmpty());
+        int[] offset = wall.offset(now, busy || !enabled || shade != null || !dialogs.isEmpty());
         keypad.setTranslationX(enabled ? offset[0] * dp(5) : 0);
         keypad.setTranslationY(enabled ? offset[1] * dp(5) : 0);
     }
@@ -423,6 +425,10 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             }
         }
         String detail = display.optString("title", lan.message());
+        if (detail.equals("Disarmed · Alarm memory")) {
+            String prompt = display.optString("detail");
+            if (!prompt.isEmpty()) detail += " · " + prompt;
+        }
         if (deadline >= 0 && (display.optString("status").equals("Entry") || display.optString("status").equals("Exit")))
             detail += " · " + Math.max(0, (deadline - SystemClock.elapsedRealtime() + 999) / 1000) + " s";
         if (paired && !fresh && state != null) detail = "Host offline · Last known status · " + detail;
@@ -728,7 +734,6 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                         address.setText(hosts.get(0).address);
                         if (!submitted[0]) {
                             set(pairingNotice, "Found " + hosts.get(0).name + ". Enter the six digits from that host.");
-                            pin.requestFocus();
                         }
                     } else if (!submitted[0] && address.getText().length() == 0) {
                         set(pairingNotice, hosts.isEmpty() ? "No host found. You can enter the host’s IPv4 address."
@@ -819,6 +824,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     @Override public void changed() { paint(); }
     @Override public void joined() {
+        wall.interact();
         if (pairingNotice != null) {
             for (AlertDialog dialog : new ArrayList<>(dialogs)) if (dialog.isShowing()) dialog.dismiss();
         }
@@ -826,6 +832,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
     @Override public void error(String message) {
         if (pairingNotice != null) {
+            wall.interact();
             set(pairingNotice, message);
         } else if (!isFinishing() && resumed) {
             showDialog(new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).create());

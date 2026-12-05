@@ -315,6 +315,8 @@ pub struct PanelSave {
     pub vista_schedules: Vec<VistaSched>,
     pub vista_night_stay: bool,
     pub vista_armed_bypass: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vista_alarm_memory: Option<(u8, AlarmKind)>,
 }
 
 impl Default for PanelSave {
@@ -343,6 +345,7 @@ impl Default for PanelSave {
             vista_schedules: Vec::new(),
             vista_night_stay: false,
             vista_armed_bypass: Vec::new(),
+            vista_alarm_memory: None,
         }
     }
 }
@@ -684,6 +687,26 @@ impl Panel {
             p.log(EvKind::Program, format!("Section{} {} updated to the manual's factory default{}", plural, fixed.join(", "), plural));
             p.out.push(Out::Save);
         }
+        if model == Model::Vista20p && p.memory_flag {
+            p.vista_alarm_mem_zone = save.vista_alarm_memory.or_else(|| {
+                // Earlier builds recorded the zones without the VISTA display state.
+                p.memory[0].first().copied().map(|zone| {
+                    let kind = match zone {
+                        95 => AlarmKind::Fire,
+                        96 => AlarmKind::Medical,
+                        99 => AlarmKind::Panic,
+                        zone if (1..=p.n()).contains(&usize::from(zone)) => p.cfg(usize::from(zone)).kind.alarm_kind(),
+                        _ => AlarmKind::Burglary,
+                    };
+                    (zone, kind)
+                })
+            });
+            for &zone in &p.memory[0] {
+                if let Some(state) = usize::from(zone).checked_sub(1).and_then(|index| p.zones.get_mut(index)) {
+                    state.alarm = true;
+                }
+            }
+        }
         p
     }
 
@@ -717,6 +740,7 @@ impl Panel {
             vista_outputs: self.vista_outputs.to_vec(),
             vista_schedules: self.vista_schedules.clone(),
             vista_night_stay: self.vista_night,
+            vista_alarm_memory: self.vista_alarm_mem_zone,
             vista_armed_bypass: if self.model == Model::Vista20p && (self.armed.is_some() || self.exit.is_some()) {
                 self.zones.iter().enumerate()
                     .filter(|(_, zone)| zone.bypassed && !zone.auto_bypass)
@@ -1763,6 +1787,7 @@ impl Panel {
         self.shift_memory();
         self.mem_flash_until = None;
         self.memory_flag = false;
+        self.vista_alarm_mem_zone = None;
         for z in self.zones.iter_mut() {
             z.alarm = false;
             z.trips = 0;
@@ -2385,7 +2410,7 @@ impl Panel {
                         } else {
                             "Exit delay: leave through the doorway to arm Away, or stay inside for Auto-Stay (*84)."
                         }
-                    } else if self.vista_alarm_mem_zone.is_some() {
+                    } else if self.vista_waiting_for_alarm_clear() {
                         "Alarm memory displayed: enter [Code] + 1 (OFF) a second time to clear."
                     } else {
                         ""
@@ -4723,6 +4748,10 @@ impl Panel {
                 "Watching the room"
             };
             return (StatusKind::Armed, title.into(), detail.into());
+        }
+        if self.vista_waiting_for_alarm_clear() {
+            let status = if self.ready() { StatusKind::Ready } else { StatusKind::NotReady };
+            return (status, "Disarmed · Alarm memory".into(), "Enter code + OFF (1) again to clear".into());
         }
         let open = self.open_zones();
         if !open.is_empty() {

@@ -3,6 +3,16 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.0-beta.5] - 2026-12-05
+
+- Fixed a LAN input race that could discard the start of a second VISTA **code + OFF (1)** after the first OFF disarmed the host.
+- Paired keypads now show **Disarmed · Alarm memory** between the two steps. Alarm memory survives a host restart. The second OFF clears the recorded zones, saves the cleared state, and runs the simulated smoke-detector reset after a fire alarm. Stale keypad input cannot silence a new alarm.
+- The Android join form keeps focus where you are typing during discovery and stays open while the host is deciding on a pairing request.
+
+Update the **desktop host** for this fix. Existing Android network keypads can stay paired.
+
+[Network keypad guide](https://github.com/kashrtx/roomguard/blob/v2.4.0-beta.5/docs/NETWORK_KEYPADS.md)
+
 ## [2.4.0-beta.4] - 2026-12-05
 
 - Fixed the desktop socket mode that could make Windows and macOS hosts drop keypad connections during verification. This also affects keypads signing in with an existing pairing.

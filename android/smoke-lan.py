@@ -197,7 +197,8 @@ try:
     print('Opened Android pairing settings.',flush=True)
     # Both discovery and manual entry are supported. The emulator routes 10.0.2.2
     # to the runner's desktop host and may already have filled it in via discovery.
-    entered_address = next(node for node in elements() if node.get('class') == 'android.widget.EditText').get('text')
+    ready_address = next(node for node in elements() if node.get('class') == 'android.widget.EditText')
+    entered_address = ready_address.get('text')
     if entered_address == '10.0.2.2':
         print('Android found the desktop host through discovery.', flush=True)
     else:
@@ -230,7 +231,22 @@ try:
     find('Exit delay',substring=True)
     keys(('1 Off','2 Away','3 Stay','4 Max','1 Off'))
     find('Ready to arm',substring=True)
-    print('The signed Android APK rejected a wrong PIN, resumed interrupted approval, and armed and disarmed the desktop host.',flush=True)
+    print('The signed Android APK rejected a wrong PIN, resumed interrupted approval, and armed and disarmed the desktop host.', flush=True)
+
+    off = ('1 Off', '2 Away', '3 Stay', '4 Max', '1 Off')
+    fire_x, fire_y = position(find('Fire'))
+    fire = tuple(map(str, (fire_x, fire_y)))
+    adb('shell', 'input', 'swipe', *fire, *fire, '2300')
+    find('Fire alarm', substring=True)
+    keys(off)
+    find('Disarmed · Alarm memory', substring=True)
+    keys(off)
+    find('Ready to arm', substring=True)
+    adb('shell', 'input', 'swipe', *fire, *fire, '2300')
+    find('Fire alarm', substring=True)
+    keys(off + off)
+    find('Ready to arm', substring=True)
+    print('Android cleared VISTA fire memory with both deliberate and back-to-back OFF sequences.', flush=True)
 
     host.terminate()
     host.wait(timeout=15)

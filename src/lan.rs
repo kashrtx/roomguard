@@ -425,7 +425,7 @@ impl Handle {
         }
         self.context.request_repaint();
     }
-    pub fn snapshot(&self, mut snapshot: Snapshot, deadline: Option<Instant>) {
+    pub fn snapshot(&self, mut snapshot: Snapshot, deadline: Option<Instant>) -> u64 {
         let mut s = self.state();
         if let Some(old) = &s.snapshot {
             snapshot.revision = old.revision;
@@ -438,6 +438,7 @@ impl Handle {
             s.snapshot = Some(Arc::new(snapshot));
         }
         s.deadline = deadline;
+        s.snapshot.as_ref().map_or(0, |panel| panel.revision)
     }
     pub fn authorized(&self, device: &str, generation: u64) -> bool {
         self.state().seen.get(device).is_some_and(|seen| seen.generation == generation)
@@ -785,7 +786,7 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
         };
         keys.retain(|&key| key <= 21);
         if sensor_changed || !keys.is_empty() {
-            let _ = engine.send(EngineMsg::LanInput { device: device.clone(), generation, epoch, keys, sensor_changed });
+            let _ = engine.send(EngineMsg::LanInput { device: device.clone(), generation, epoch, revision, keys, sensor_changed });
         }
         send(wire.get_mut(), &Reply::State { panel: panel.as_deref(), remaining_ms })?;
     }

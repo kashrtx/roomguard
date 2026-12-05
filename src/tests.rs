@@ -3640,6 +3640,35 @@ fn ha_disarmed_cannot_acknowledge_an_away_or_night_command() {
 }
 
 #[test]
+fn vista_keeps_alarm_memory_across_restart_until_second_off() {
+    let now = Instant::now();
+    let mut p = panel(Model::Vista20p);
+    p.trigger(AlarmKind::Fire, 6, true, true, now);
+    p.vista_off("02", 2, now);
+    assert!(p.vista_waiting_for_alarm_clear());
+
+    let packed = serde_json::to_value(p.to_save(true)).unwrap();
+    let saved = serde_json::from_value(packed.clone()).unwrap();
+    let reboot = now + secs(60);
+    let mut legacy = packed;
+    legacy.as_object_mut().unwrap().remove("vista_alarm_memory");
+    let migrated = Panel::new(Model::Vista20p, serde_json::from_value(legacy).unwrap(), Vec::new(), "Tester".into(), false, reboot);
+    assert!(migrated.vista_waiting_for_alarm_clear());
+    assert!(migrated.zones[5].alarm);
+
+    let mut restarted = Panel::new(Model::Vista20p, saved, Vec::new(), "Tester".into(), false, reboot);
+    assert_eq!(restarted.vista_alarm_mem_zone, Some((6, AlarmKind::Fire)));
+    assert!(restarted.zones[5].alarm);
+    assert!(!restarted.alarm_sounding(reboot));
+    restarted.vista_off("02", 2, reboot);
+    assert_eq!(restarted.fire_reset_until, Some(reboot + secs(5)));
+
+    let reopened = Panel::new(Model::Vista20p, restarted.to_save(true), Vec::new(), "Tester".into(), false, reboot);
+    assert!(!reopened.memory_flag && reopened.vista_alarm_mem_zone.is_none());
+    assert!(!reopened.zones[5].alarm);
+}
+
+#[test]
 fn vista_off_silences_carbon_monoxide_and_retains_alarm_memory() {
     let now = Instant::now();
     let mut p = panel(Model::Vista20p);
