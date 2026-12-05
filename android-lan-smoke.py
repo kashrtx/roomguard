@@ -79,7 +79,7 @@ def find(label, substring=False):
             for key in ('text','content-desc'):
                 value = node.get(key, '').casefold()
                 if label.casefold() == value or substring and label.casefold() in value:
-                    return node
+                    return dict(node.attrib)
         return None
     try:
         return wait_for(find_enabled_control,40)
@@ -100,7 +100,10 @@ def tap(label):
 def type_text(label, content):
     tap(label)
     adb('shell','input','text',content)
-    adb('shell','input','keyevent','4')
+    time.sleep(.25)
+    keyboard = adb('shell','dumpsys','input_method')
+    if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
+        adb('shell','input','keyevent','4')
 
 
 def keys(labels):
@@ -172,11 +175,13 @@ try:
     adb('shell','am','start','-W','-n','org.roomguard.keypad/.MainActivity')
     tap('Settings')
     tap('Join a RoomGuard host')
+    print('Opened Android pairing settings.',flush=True)
     # Android's emulator virtual Wi-Fi does not reliably forward broadcasts.
     # 10.0.2.2 routes to the runner's desktop application without changing the APK.
     type_text('Host IPv4 address','10.0.2.2')
     type_text('Six-digit pairing code',code)
     tap('Request approval')
+    print('Submitted the six-digit code to the desktop.',flush=True)
     button = wait_for(approval_button)
     assert not json.loads((profile/'network-host.json').read_text())['devices'], 'Joined before approval'
     click_desktop(button)
