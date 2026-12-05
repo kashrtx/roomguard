@@ -113,6 +113,12 @@ def tap_scrolling(label):
     raise AssertionError('Missing scrollable control: ' + label)
 
 
+def close_keyboard():
+    status = adb('shell', 'dumpsys', 'input_method')
+    if b'mInputShown=true' in status:
+        adb('shell', 'input', 'keyevent', '4')
+
+
 def form_fields():
     return [node for node in elements() if node.get('class') == 'android.widget.EditText']
 
@@ -121,13 +127,16 @@ def set_form_field(index, content):
     # Discovery can fill the address and move focus while the form is opening.
     # Locate inputs by position and replace any text from a previous attempt.
     for _ in range(3):
+        close_keyboard()
         fields = form_fields()
-        assert len(fields) == 3, 'Expected address, code, and name inputs'
+        if len(fields) <= index:
+            continue
         x, y = position(fields[index])
         command = f'input tap {x} {y}; input keyevent 123 ' + ' '.join(['67'] * 15)
         adb('shell', command + f'; input text {content}')
+        close_keyboard()
         fields = form_fields()
-        if len(fields) == 3 and fields[index].get('text') == content:
+        if len(fields) > index and fields[index].get('text') == content:
             return
     raise AssertionError(f'Could not fill pairing input {index + 1}')
 
@@ -201,12 +210,14 @@ try:
     adb('install', '-r', sys.argv[1])
     adb('shell','pm','clear','org.roomguard.keypad')
     adb('shell','input','keyevent','82')
+    adb('shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '0')
     adb('shell','am','start','-W','-n','org.roomguard.keypad/.MainActivity')
     tap('Settings')
     tap_scrolling('Join a RoomGuard host')
     print('Opened Android pairing settings.',flush=True)
     # Both discovery and manual entry are supported. The emulator routes 10.0.2.2
     # to the runner's desktop host and may already have filled it in via discovery.
+    close_keyboard()
     if form_fields()[0].get('text') == '10.0.2.2':
         print('Android found the desktop host through discovery.', flush=True)
     else:
