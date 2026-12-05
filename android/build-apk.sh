@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Java-only build using the official SDK. Keep the release signing key out of
+# Build RoomGuard with the official Android SDK and NDK. Keep the release signing key out of
 # the repository and provide it separately when building a distributable APK.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,11 +22,20 @@ out="${1:-$repo/dist/roomguard-android.apk}"
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/res/drawable" "$work/classes" "$work/dex"
+mkdir -p "$work/res/drawable" "$work/classes" "$work/dex" "$work/assets"
+if [[ -n "${ROOMGUARD_ANDROID_LIBS:-}" ]]; then
+    cp -R "$ROOMGUARD_ANDROID_LIBS" "$work/lib"
+else
+    "$repo/android/build-native.sh" "$work/lib"
+fi
+cp "$repo"/android/keypad-art/* "$work/assets/"
+cp "$repo"/assets/fonts/Inter-{Regular,SemiBold}.otf "$work/assets/"
+cp "$repo"/assets/fonts/LICENSE-Inter.txt "$work/assets/"
+
 cp "$repo/assets/icon/icon-256.png" "$work/res/drawable/roomguard.png"
 "$tools/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$android_jar" --manifest "$repo/android/AndroidManifest.xml" \
-    --version-name "$version" --version-code "$version_code" \
+    -A "$work/assets" --version-name "$version" --version-code "$version_code" \
     -o "$work/unaligned.apk" "$work/resources.zip"
 mapfile -t java_files < <(find "$repo/android/src" -name '*.java' -type f | sort)
 if command -v javac >/dev/null; then
@@ -42,7 +51,8 @@ else
 fi
 "$tools/d8" --min-api 23 --lib "$android_jar" --output "$work/dex" "$work/code.jar"
 zip -q -j "$work/unaligned.apk" "$work/dex/classes.dex"
-"$tools/zipalign" -f 4 "$work/unaligned.apk" "$work/aligned.apk"
+(cd "$work" && zip -q -0 -r unaligned.apk lib)
+"$tools/zipalign" -P 16 -f 4 "$work/unaligned.apk" "$work/aligned.apk"
 if [[ -n "${ROOMGUARD_ANDROID_KEYSTORE:-}" ]]; then
     : "${ROOMGUARD_ANDROID_PASS_FILE:?Set the absolute path to the signing password file.}"
     "$tools/apksigner" sign --ks "$ROOMGUARD_ANDROID_KEYSTORE" --ks-key-alias roomguard \

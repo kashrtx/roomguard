@@ -4,6 +4,7 @@
 //! panel troubles, and publishes a snapshot of everything for the interface.
 
 pub mod bus;
+pub mod link;
 pub mod eeprom;
 mod kp1550;
 mod kp1832;
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::audio::{AudioCmd, AudioHandle, BellPattern, KeypadVoice};
+use crate::audio::{AudioCmd, AudioHandle, BellPattern};
 use crate::config::AppConfig;
 use crate::lan::{self, Mode as LanMode};
 use crate::notify::{self, NotifyHandle, NotifyJob, NtfyCfg};
@@ -366,22 +367,6 @@ fn panel_path(model: Model) -> PathBuf {
     util::data_dir().join(format!("panel-{}.json", model.file_key()))
 }
 
-fn master_slot(model: Model) -> &'static str {
-    match model {
-        Model::Pc1550 => "1",
-        Model::Pc1832 => "40",
-        Model::Vista20p => "02",
-    }
-}
-
-fn voice_for(model: Model) -> KeypadVoice {
-    match model {
-        Model::Pc1550 => KeypadVoice::Classic,
-        Model::Pc1832 => KeypadVoice::Pk5500,
-        Model::Vista20p => KeypadVoice::Vista6160,
-    }
-}
-
 fn load_panel(model: Model, cfg: &AppConfig, now: Instant) -> Panel {
     let save = util::load_json::<PanelSave>(&panel_path(model)).unwrap_or_else(|| PanelSave::fresh(model));
     let link = cfg.home_assistant.panel_link();
@@ -403,6 +388,8 @@ struct Engine {
     lan_cameras: Vec<lan::CameraZone>,
     lan_camera_at: Option<Instant>,
     lan_cue: Option<(u64, crate::audio::ChimeKind)>,
+    lan_audio: std::collections::VecDeque<(u64, crate::audio::KeypadCue)>,
+    lan_audio_sequence: u64,
     cfg: AppConfig,
     panel: Panel,
     op: Operator,
@@ -490,6 +477,8 @@ impl Engine {
             lan_cameras: Vec::new(),
             lan_camera_at: None,
             lan_cue: None,
+            lan_audio: std::collections::VecDeque::new(),
+            lan_audio_sequence: 0,
             cfg,
             panel,
             op,
@@ -696,7 +685,11 @@ impl Engine {
     }
 
     fn refresh_lan_epoch(&mut self, now: Instant) {
-        let marker = (self.panel.model, self.panel.status(now).0, self.panel.is_programming());
+        let status = match self.panel.status(now).0 {
+            StatusKind::NotReady => StatusKind::Ready,
+            other => other,
+        };
+        let marker = (self.panel.model, status, self.panel.is_programming());
         if self.lan_marker != Some(marker) {
             self.lan_marker = Some(marker);
             self.lan_epoch = self.lan_epoch.wrapping_add(1);
@@ -2250,6 +2243,13 @@ impl Engine {
                         let sequence = self.lan_cue.map_or(1, |(sequence, _)| sequence + 1);
                         self.lan_cue = Some((sequence, chime));
                     }
+                    if self.lan.mode == LanMode::Host && !self.panel.is_programming() {
+                        if let Some(event) = crate::audio::KeypadCue::from_cmd(&c) {
+                            self.lan_audio_sequence += 1;
+                            if self.lan_audio.len() >= 12 { self.lan_audio.pop_front(); }
+                            self.lan_audio.push_back((self.lan_audio_sequence, event));
+                        }
+                    }
                     self.audio.send(c);
                 }
                 Out::Memo(cmd) => {
@@ -2805,7 +2805,10 @@ impl Engine {
         if self.lan.mode == LanMode::Host {
             let deadline = p.entry.as_ref().map(|e| e.started + e.dur)
                 .or_else(|| p.exit.as_ref().map(|e| e.started + e.dur));
-            self.lan.snapshot(lan::Snapshot::new(&view, self.lan_epoch, p.sounder_sent, p.bell_sent, p.buzzer, self.lan_cue), deadline);
+            let mut snapshot = lan::Snapshot::new(&view, self.lan_epoch, p.sounder_sent, p.bell_sent, p.buzzer, self.lan_cue);
+            snapshot.audio = self.lan_audio.iter().cloned().collect();
+            snapshot.voice_level = p.vista_voice_level;
+            self.lan.snapshot(snapshot, deadline);
         }
         if let Ok(mut v) = self.view.lock() {
             *v = Arc::new(view);
@@ -2816,12 +2819,6 @@ impl Engine {
 
 /// Approved remote keypads can enter codes and operate the panel without
 /// sharing the local programmer or another keypad's partially entered code.
-pub(crate) enum NetworkAction {
-    Code(String, Option<u8>),
-    Quick(Key),
-    Status,
-}
-
 #[derive(Default)]
 struct KeypadDigits {
     generation: u64,
@@ -2848,7 +2845,7 @@ impl KeypadDigits {
             }
             0..=9 if vista && self.digits.len() == length => {
                 let code = std::mem::take(&mut self.digits);
-                matches!(key, 1 | 2 | 3 | 4 | 7).then_some(NetworkAction::Code(code, Some(key)))
+                matches!(key, 1 | 2 | 3 | 4 | 7 | 9).then_some(NetworkAction::Code(code, Some(key)))
             }
             0..=9 => {
                 self.digits.push(char::from(b'0' + key));
@@ -2868,6 +2865,13 @@ impl KeypadDigits {
                 self.prefix = false;
                 Some(NetworkAction::Quick(if key == 17 { Key::Stay } else { Key::Away }))
             }
+            15 | 16 | 19..=21 if model == Model::Pc1832 => {
+                self.digits.clear();
+                self.prefix = false;
+                let key = match key { 15 => Key::Left, 16 => Key::Right, 19 => Key::Chime, 20 => Key::Reset, _ => Key::Exit };
+                Some(NetworkAction::Shortcut(key))
+            }
+            18 if vista => Some(NetworkAction::Code(String::new(), Some(2))),
             _ => None,
         }
     }
@@ -2892,6 +2896,7 @@ fn run_network_keypad(
     let mut sounder = crate::audio::Pattern::Off;
     let mut bell = BellPattern::Off;
     let mut last_chime = None;
+    let mut last_voice_level = None;
     let mut last_buzzer = None;
     let mut prior_view = None;
     let mut camera_armed = false;
@@ -2971,17 +2976,31 @@ fn run_network_keypad(
                 audio.send(AudioCmd::BuzzerLevel(r.panel.buzzer));
                 last_buzzer = Some(r.panel.buzzer);
             }
-            if let Some((sequence, chime)) = r.panel.cue {
-                if last_chime.is_some_and(|previous| previous != sequence) {
-                    audio.send(AudioCmd::Chime(chime));
-                }
-                last_chime = Some(sequence);
-            } else if last_chime.is_none() {
-                last_chime = Some(0);
+            if last_voice_level != Some(r.panel.voice_level) {
+                audio.send(AudioCmd::VoiceLevel(r.panel.voice_level));
+                last_voice_level = Some(r.panel.voice_level);
             }
+            if r.panel.audio.is_empty() {
+                if let Some((sequence, chime)) = r.panel.cue {
+                    if last_chime.is_some_and(|previous| previous != sequence) {
+                        audio.send(AudioCmd::Chime(chime));
+                    }
+                    last_chime = Some(sequence);
+                }
+            } else {
+                for (sequence, cue) in &r.panel.audio {
+                    if last_chime.is_some_and(|previous| previous < *sequence) {
+                        audio.send(cue.clone().into_cmd());
+                    }
+                    if last_chime.is_some() { last_chime = Some(last_chime.unwrap_or(0).max(*sequence)); }
+                }
+                if last_chime.is_none() { last_chime = r.panel.audio.last().map(|(sequence, _)| *sequence); }
+            }
+            if last_chime.is_none() { last_chime = Some(0); }
             (r.panel.sounder, if cfg.lan.siren { r.panel.bell } else { BellPattern::Off })
         } else {
             last_chime = None;
+            last_voice_level = None;
             held = None;
             (crate::audio::Pattern::Off, BellPattern::Off)
         };

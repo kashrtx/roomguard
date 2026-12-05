@@ -3,6 +3,15 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.0-beta.2] - 2026-12-05
+
+- Pair with six digits. Generate a temporary code under **Settings → Network**, select the host on the keypad, enter the code and approve the device on the PC. The exchange verifies the code without transmitting it and pins the host for subsequent connections.
+- The Android app uses the same three keypad faces as the desktop app, with the original covers, legends, indicators and dot-matrix displays. Phones use landscape to leave more room for the keys.
+- Android standalone practice now runs the desktop panel firmware and sound synthesizer, including keypad menus, chimes, the entry and exit sounders, and the Vista voice. Voice memos use the microphone only during a recording you start on the practice keypad. Choose **LED**, **LCD**, or **Voice** along the top. In network mode the desktop host chooses the model and manages sensor and installer settings.
+- The network clients discover hosts on the local network and reconnect using their approved credentials. Previously approved devices can reconnect. Update both devices before creating a new pairing.
+
+[LAN and Android setup](https://github.com/kashrtx/roomguard/blob/v2.4.0-beta.2/docs/NETWORK_KEYPADS.md)
+
 ## [2.4.0-beta.1] - 2026-12-05
 
 ### One alarm, several keypads

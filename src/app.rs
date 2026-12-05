@@ -131,6 +131,7 @@ pub struct RoomGuardApp {
     want_restart: bool,
     start_minimized: bool,
     shots: Option<Shots>,
+    keypad_export: Option<keypads::export::Export>,
     /// Everything was erased; nothing may be saved again before restarting.
     wiped: bool,
     /// True once the automatic fresh empty-room calibration for this app launch has started.
@@ -176,7 +177,7 @@ fn brand(ui: &mut egui::Ui) {
 }
 
 impl RoomGuardApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, shots: Option<PathBuf>, minimized: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, shots: Option<PathBuf>, minimized: bool, export: Option<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
         let cfg = AppConfig::load();
         let ctx = cc.egui_ctx.clone();
@@ -192,7 +193,7 @@ impl RoomGuardApp {
         let cam = vision::start(camera_cfg, tx.clone(), ctx.clone());
         let engine = engine::start(cfg.clone(), tx, rx, audio.clone(), cam.clone(), notify, ctx.clone());
         let updater = Updater::new();
-        if cfg.check_updates && cfg.setup_done && shots.is_none() {
+        if cfg.check_updates && cfg.setup_done && shots.is_none() && export.is_none() {
             updater.check(&ctx);
         }
         let setup = if cfg.setup_done || cfg.lan.mode == crate::lan::Mode::Keypad { None } else { Some(SetupView::new(&cfg)) };
@@ -227,6 +228,7 @@ impl RoomGuardApp {
             want_restart: false,
             start_minimized: minimized,
             shots: shots.map(|dir| Shots { dir, stage: 0, start: None, mark: 0.0, awaiting: None }),
+            keypad_export: export.map(keypads::export::Export::new),
             wiped: false,
             startup_calib_started: false,
             last_cam_source,
@@ -891,6 +893,10 @@ impl eframe::App for RoomGuardApp {
 
 impl RoomGuardApp {
     fn update_inner(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(export) = self.keypad_export.as_mut() {
+            export.update(ctx, &self.engine, &self.audio);
+            return;
+        }
         let view = self.engine.view();
         let t = ctx.input(|i| i.time);
         if self.start_minimized {

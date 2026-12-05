@@ -48,6 +48,11 @@ pub fn draw(
         Pos2::new(LED_X + LED_W, BY + LED_H + 3.0),
     );
     let xf = Xf::fit(area, bounds, 16.0);
+    if let Some(g) = input.geometry.as_mut() {
+        let face = bounds;
+        g.panel(Rect::from_min_max(xf.p(bounds.min.x, bounds.min.y), xf.p(bounds.max.x, bounds.max.y)),
+            Rect::from_min_max(xf.p(face.min.x, face.min.y), xf.p(face.max.x, face.max.y)), xf);
+    }
 
     let p = ui.painter().clone();
     let l = lights;
@@ -153,13 +158,13 @@ pub fn draw(
     }
 
     // 3. Right LED housing module (raised glossy plastic with chamfered corner & diagonal accent grooves)
-    draw_led_module(&p, &xf, view, l, t);
+    draw_led_module(&p, &xf, view, l, t, input.geometry.as_mut());
 
     // 4. Hinged working cover: swings LEFT (open, anim=1) and RIGHT (close, anim=0)
     draw_side_cover(ui, &p, &xf, ease, l)
 }
 
-fn draw_led_module(p: &Painter, xf: &Xf, view: &View, l: f32, t: f64) {
+fn draw_led_module(p: &Painter, xf: &Xf, view: &View, l: f32, t: f64, mut geometry: Option<&mut super::export::Geometry>) {
     // Raised bevelled right housing polygon
     let body_pts = vec![
         xf.p(LED_X, BY + 2.0),
@@ -268,6 +273,7 @@ fn draw_led_module(p: &Painter, xf: &Xf, view: &View, l: f32, t: f64) {
     for (i, (name, color)) in status_items.iter().enumerate() {
         let y = fy0 + 17.5 + i as f32 * 15.0;
         let lit = view.leds[i].lit(t);
+        if let Some(g) = geometry.as_deref_mut() { g.light(xf.p(led_x, y)); }
         paint::square_led(p, xf.p(led_x, y), led_sz, *color, lit, l);
         p.text(xf.p(label_x, y), Align2::LEFT_CENTER, *name, theme::semi(xf.s(9.2)), ink);
     }
@@ -275,6 +281,7 @@ fn draw_led_module(p: &Painter, xf: &Xf, view: &View, l: f32, t: f64) {
     for z in 0..6usize {
         let y = fy0 + 104.0 + z as f32 * 14.8;
         let lit = view.leds[5 + z].lit(t);
+        if let Some(g) = geometry.as_deref_mut() { g.light(xf.p(led_x, y)); }
         paint::square_led(p, xf.p(led_x, y), led_sz, LED_RED, lit, l);
         p.text(xf.p(label_x, y), Align2::LEFT_CENTER, format!("Zone {}", z + 1), theme::semi(xf.s(9.2)), ink);
     }

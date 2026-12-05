@@ -1,0 +1,330 @@
+package org.roomguard.keypad;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Button;
+import android.widget.FrameLayout;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+
+/** Displays the desktop painter's rasterized surfaces with live LEDs and dot-matrix pixels. */
+final class KeypadSurface extends FrameLayout {
+    interface Input { void key(int key, boolean down, boolean canceled); }
+    private static final int WALL = 0xffd2ccc0;
+    private static final String[] KEYS = {
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Star", "Pound",
+        "Fire", "Auxiliary", "Panic", "Left", "Right", "Stay", "Away", "Chime", "Reset", "Exit"
+    };
+    private static final String[] VISTA = {
+        "0", "1 Off", "2 Away", "3 Stay", "4 Max", "5 Test", "6 Bypass", "7 Instant", "8 Code", "9 Chime",
+        "Star Ready", "Pound", "Fire", "Medical", "Police", "Left", "Right", "Stay", "Away"
+    };
+    private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint ink = new Paint();
+    private final AssetManager assets;
+    private final Input input;
+    private final byte[] glyphs;
+    private final RectF drawBox = new RectF();
+    private final RectF source = new RectF();
+    private final RectF mapped = new RectF();
+    private final RectF dotBounds = new RectF();
+    private final Rect bitmapCrop = new Rect();
+    private Bitmap background, active;
+    private RectF face, lcd;
+    private Rect[] lights;
+    private float unit;
+    private String model = "";
+    private boolean open, full;
+    private JSONObject state = new JSONObject();
+    private int down = -1;
+    private String lastVisual = "";
+
+    KeypadSurface(Context context, Input input) {
+        super(context);
+        this.input = input;
+        assets = context.getAssets();
+        glyphs = asset("glyphs.bin");
+        setWillNotDraw(false);
+        setBackgroundColor(WALL);
+    }
+
+    void layoutFor(String next, boolean coverOpen, boolean fullCover) {
+        if (next.equals(model) && open == coverOpen && full == fullCover) return;
+        if (down >= 0) input.key(down, false, true);
+        down = -1;
+        boolean newArtwork = !next.equals(model) || open != coverOpen;
+        model = next;
+        open = coverOpen;
+        full = fullCover;
+        if (!newArtwork) {
+            requestLayout();
+            invalidate();
+            return;
+        }
+        String prefix = model + (open ? ".open" : ".closed");
+        background = image(prefix + ".png");
+        active = image(prefix + ".lights.png");
+        try {
+            JSONObject art = new JSONObject(new String(asset(prefix + ".json"), "UTF-8"));
+            unit = (float) art.getDouble("scale");
+            face = rect(art.getJSONArray("face"));
+            JSONArray glass = art.optJSONArray("lcd");
+            lcd = glass == null ? null : rect(glass);
+            JSONArray leds = art.getJSONArray("lights");
+            lights = new Rect[leds.length()];
+            for (int i = 0; i < lights.length; i++) {
+                RectF r = rect(leds.getJSONArray(i));
+                lights[i] = new Rect((int) r.left, (int) r.top, (int) r.right, (int) r.bottom);
+            }
+            removeAllViews();
+            JSONArray keys = art.getJSONArray("keys");
+            for (int i = 0; i < keys.length(); i++) {
+                JSONArray item = keys.getJSONArray(i);
+                int key = item.getInt(0);
+                addView(button(key, rect(item.getJSONArray(1))));
+            }
+        } catch (Exception error) {
+            throw new IllegalStateException("Invalid desktop keypad artwork", error);
+        }
+        requestLayout();
+        invalidate();
+    }
+
+    void panel(JSONObject panel) {
+        if (panel == state) return;
+        state = panel;
+        String visual = panel.opt("lcd") + "|" + panel.opt("lcd_cursor") + "|" + panel.opt("leds")
+            + "|" + panel.opt("lcd_leds") + "|" + panel.optString("status") + "|" + panel.optDouble("backlight")
+            + "|" + panel.optDouble("contrast") + "|" + panel.optBoolean("all_on");
+        if (!visual.equals(lastVisual)) {
+            lastVisual = visual;
+            invalidate();
+        }
+    }
+
+    void cancel() {
+        if (down >= 0) input.key(down, false, true);
+        down = -1;
+        invalidate();
+    }
+
+    private Button button(int key, RectF hit) {
+        Button button = new Button(getContext());
+        String[] labels = model.equals("Vista20p") ? VISTA : KEYS;
+        button.setContentDescription(labels[Math.min(key, labels.length - 1)]);
+        button.setBackgroundColor(Color.TRANSPARENT);
+        button.setTag(hit);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setPadding(0, 0, 0, 0);
+        button.setSoundEffectsEnabled(false);
+        button.setOnClickListener(v -> {
+            if (key >= 12 && key <= 14) {
+                new android.app.AlertDialog.Builder(getContext()).setTitle(labels[key])
+                    .setMessage("Activate this emergency key?")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Activate", (d, which) -> accessibleHold(button, key)).show();
+            } else if (key == 17 || key == 18 || key == 20 || key == 21 || key == 19) {
+                accessibleHold(button, key);
+            } else {
+                input.key(key, true, false);
+                input.key(key, false, false);
+            }
+        });
+        button.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (down >= 0) return true;
+                    down = key;
+                    input.key(key, true, false);
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    float margin = getResources().getDisplayMetrics().density * 6;
+                    if (down == key && (event.getX() < -margin || event.getY() < -margin
+                            || event.getX() > view.getWidth() + margin || event.getY() > view.getHeight() + margin)) cancel();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (down == key) {
+                        down = -1;
+                        input.key(key, false, event.getActionMasked() == MotionEvent.ACTION_CANCEL);
+                        invalidate();
+                    }
+                    return true;
+                default: return true;
+            }
+        });
+        return button;
+    }
+
+    private void accessibleHold(Button button, int key) {
+        if (down >= 0 || !button.isAttachedToWindow()) return;
+        down = key;
+        input.key(key, true, false);
+        invalidate();
+        String selected = model;
+        button.postDelayed(() -> {
+            if (down == key && model.equals(selected) && button.isAttachedToWindow()) {
+                down = -1;
+                input.key(key, false, false);
+                invalidate();
+            }
+        }, model.equals("Pc1550") ? 1130 : 2130);
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        if (background == null || getWidth() <= 0 || getHeight() <= 0) return;
+        source.set(0, 0, background.getWidth(), background.getHeight());
+        float compact = getResources().getConfiguration().smallestScreenWidthDp;
+        if (compact < 600 && getWidth() > getHeight() && open && !full && !model.equals("Pc1550"))
+            source.bottom = Math.min(source.bottom, face.bottom);
+        bitmapCrop.set(0, 0, (int) source.right, (int) source.bottom);
+        float scale = Math.min(getWidth() / source.width(), getHeight() / source.height());
+        float w = source.width() * scale;
+        float h = source.height() * scale;
+        drawBox.set((getWidth() - w) / 2, (getHeight() - h) / 2, (getWidth() + w) / 2, (getHeight() + h) / 2);
+        for (int i = 0; i < getChildCount(); i++) {
+            View key = getChildAt(i);
+            RectF hit = (RectF) key.getTag();
+            map(hit, mapped);
+            int l = Math.round(mapped.left), t = Math.round(mapped.top), r = Math.round(mapped.right), b = Math.round(mapped.bottom);
+            key.measure(MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(b - t, MeasureSpec.EXACTLY));
+            key.layout(l, t, r, b);
+        }
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (background == null || drawBox.isEmpty()) return;
+        canvas.drawBitmap(background, bitmapCrop, drawBox, bitmapPaint);
+        long time = SystemClock.uptimeMillis();
+        JSONArray indicators = state.optJSONArray(model.equals("Pc1550") ? "leds" : "lcd_leds");
+        boolean blink = false;
+        if (indicators != null) for (int i = 0; i < lights.length; i++) {
+            String light = indicators.optString(i);
+            blink |= light.equals("Flash") || light.equals("Fast");
+            if (light.equals("On") || light.equals("Flash") && time % 1000 < 500 || light.equals("Fast") && time % 400 < 200) {
+                Rect area = lights[i];
+                if (!area.isEmpty()) {
+                    dotBounds.set(area);
+                    map(dotBounds, mapped);
+                    canvas.drawBitmap(active, area, mapped, bitmapPaint);
+                }
+            }
+        }
+        if (lcd != null) {
+            int checkpoint = canvas.save();
+            canvas.translate(drawBox.left, drawBox.top);
+            canvas.scale(drawBox.width() / source.width(), drawBox.height() / source.height());
+            drawLcd(canvas, time);
+            canvas.restoreToCount(checkpoint);
+        }
+        if (down >= 0) {
+            for (int i = 0; i < getChildCount(); i++) {
+                View target = getChildAt(i);
+                String[] labels = model.equals("Vista20p") ? VISTA : KEYS;
+                if (labels[down].contentEquals(target.getContentDescription())) {
+                    map((RectF) target.getTag(), mapped);
+                    float radius = model.equals("Vista20p") ? mapped.height() * 0.17f : mapped.height() / 2;
+                    ink.setColor(0x34000000);
+                    canvas.drawRoundRect(mapped, radius, radius, ink);
+                    break;
+                }
+            }
+        }
+        if (blink || state.optJSONArray("lcd_cursor") != null) postInvalidateDelayed(100);
+    }
+
+    private void drawLcd(Canvas canvas, long time) {
+        JSONArray rows = state.optJSONArray("lcd");
+        JSONArray cursor = state.optJSONArray("lcd_cursor");
+        boolean vista = model.equals("Vista20p");
+        double brightness = state.optDouble("backlight", 1);
+        if (brightness < 0.98) {
+            int shade = (int) (Math.max(0, 1 - brightness) * 126);
+            ink.setColor((shade << 24) | 0x26321a);
+            canvas.drawRoundRect(lcd, unit * 2.5f, unit * 2.5f, ink);
+        }
+        if (rows == null || (!vista && brightness < 0.1 && state.optString("status").equals("Ready"))) return;
+        float pitch = (lcd.width() - unit * 18) / 95f;
+        float cell = (lcd.width() - unit * 16) / 16f;
+        float rowSize = (lcd.height() - unit * 14) / 2f;
+        float dx = vista ? cell * .82f / 5 : pitch;
+        float dy = vista ? rowSize * .80f / 7 : pitch;
+        float dotW = vista ? dx - .5f : pitch * .84f;
+        float dotH = vista ? dy - .5f : pitch * .84f;
+        float shadowX = vista ? .7f : pitch * .34f;
+        float shadowY = vista ? .9f : pitch * .38f;
+        boolean allOn = state.optBoolean("all_on");
+        int shade = (int) (8 + Math.max(0, 1 - state.optDouble("contrast", .8)) * 18);
+        int color = Color.rgb(shade, shade + (vista ? 12 : 16), shade / 2);
+        for (int row = 0; row < 2; row++) {
+            String line = rows.optString(row);
+            for (int col = 0; col < 16; col++) {
+                char ch = col < line.length() ? line.charAt(col) : ' ';
+                int charIndex = (ch >= 32 && ch <= 126 ? ch - 32 : '?' - 32) * 5;
+                float x = vista ? lcd.left + unit * 8 + col * cell + (cell - 5 * dx) / 2
+                    : lcd.left + unit * 9 + col * 6 * pitch;
+                float y = vista ? lcd.top + unit * 7 + row * rowSize + (rowSize - 7 * dy) / 2
+                    : lcd.centerY() - 9.25f * pitch + row * 10.5f * pitch;
+                boolean mark = cursor != null && cursor.optInt(0) == row && cursor.optInt(1) == col && time % 1000 < 500;
+                for (int gx = 0; gx < 5; gx++) for (int gy = 0; gy < (vista ? 7 : 8); gy++) {
+                    if (!(allOn || ((glyphs[charIndex + gx] >> gy) & 1) != 0 || !vista && mark && gy == 7)) continue;
+                    float xx = x + gx * dx, yy = y + gy * dy;
+                    ink.setColor(0x30132609);
+                    canvas.drawRect(xx + shadowX, yy + shadowY, xx + shadowX + dotW, yy + shadowY + dotH, ink);
+                    ink.setColor(color);
+                    if (vista) canvas.drawRect(xx, yy, xx + dotW, yy + dotH, ink);
+                    else canvas.drawRoundRect(xx, yy, xx + dotW, yy + dotH, dotW * .14f, dotW * .14f, ink);
+                }
+                if (vista && mark) {
+                    ink.setColor(color);
+                    canvas.drawRect(x, y + dy * 7.2f, x + 5 * dx - .5f, y + dy * 8f, ink);
+                }
+            }
+        }
+    }
+
+    private void map(RectF original, RectF dest) {
+        float scale = drawBox.width() / source.width();
+        dest.set(drawBox.left + original.left * scale, drawBox.top + original.top * scale,
+            drawBox.left + original.right * scale, drawBox.top + original.bottom * scale);
+    }
+    private static RectF rect(JSONArray value) throws Exception {
+        return new RectF((float) value.getDouble(0), (float) value.getDouble(1),
+            (float) value.getDouble(2), (float) value.getDouble(3));
+    }
+    private Bitmap image(String file) {
+        try (InputStream input = assets.open(file)) {
+            Bitmap bitmap = BitmapFactory.decodeStream(input);
+            if (bitmap == null) throw new IllegalStateException("Cannot decode " + file);
+            return bitmap;
+        } catch (Exception error) { throw new IllegalStateException("Missing desktop artwork " + file, error); }
+    }
+    private byte[] asset(String file) {
+        try (InputStream input = assets.open(file)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = input.read(buffer)) != -1) bytes.write(buffer, 0, read);
+            return bytes.toByteArray();
+        } catch (Exception error) { throw new IllegalStateException("Missing desktop artwork " + file, error); }
+    }
+}

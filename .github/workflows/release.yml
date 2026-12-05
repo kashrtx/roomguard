@@ -101,7 +101,7 @@ jobs:
           path: dist/*
 
   android:
-    name: Verify Android APK build
+    name: Build and exercise Android keypad
     if: github.ref_type == 'tag' || github.ref == 'refs/heads/experimental/roomguard'
     runs-on: ubuntu-latest
     steps:
@@ -110,14 +110,56 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-35 build-tools;35.0.0'
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools ndk;27.2.12479018'
           log-accepted-android-sdk-licenses: false
-      - name: Build unsigned APK for verification
+      - name: Check shared panel and audio logic
+        run: cargo test --locked --manifest-path android/native/Cargo.toml
+      - name: Build and check the Android app
         run: |
           android/build-apk.sh "$RUNNER_TEMP/roomguard-android-unsigned.apk"
           unzip -tq "$RUNNER_TEMP/roomguard-android-unsigned.apk"
+      - name: Verify the signed release APK
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch --no-tags --depth=1 origin "refs/heads/release-assets/${GITHUB_REF_NAME#v}"
+          git show FETCH_HEAD:roomguard-android.apk > "$RUNNER_TEMP/roomguard-android.apk"
+          expected='7ce6707a48364c3758c4fe5bda79818710d789362daa6f92ca2e287bbd60e0d7'
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --min-sdk-version 23 --print-certs "$RUNNER_TEMP/roomguard-android.apk" | grep -F "$expected"
+          "$tools/aapt2" dump badging "$RUNNER_TEMP/roomguard-android.apk" | sed -n '1p' | grep -F "versionName='${GITHUB_REF_NAME#v}'"
+          mkdir -p android-dist
+          cp "$RUNNER_TEMP/roomguard-android.apk" android-dist/
+      - name: Enable Android emulator acceleration
+        if: github.ref_type == 'tag'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: github.ref_type == 'tag'
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: python3 android/smoke-emulator.py "$RUNNER_TEMP/roomguard-android.apk"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: roomguard-android.apk
+          path: android-dist/roomguard-android.apk
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref_type == 'tag'
+        with:
+          name: android-smoke-screenshots
+          path: roomguard-android-*.png
+          if-no-files-found: ignore
 
   publish:
     needs: [build, android]
@@ -127,6 +169,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: roomguard-*
           merge-multiple: true
       - name: Release notes from CHANGELOG.md
         if: github.ref_type == 'tag'
@@ -139,6 +182,7 @@ jobs:
           files: dist/*
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
 
       - uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/experimental/roomguard'

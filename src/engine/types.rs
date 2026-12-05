@@ -442,3 +442,27 @@ pub struct Report {
     pub delay_s: u32,
     pub ts: i64,
 }
+
+pub(crate) fn master_slot(model: Model) -> &'static str {
+    match model {
+        Model::Pc1550 => "1",
+        Model::Pc1832 => "40",
+        Model::Vista20p => "02",
+    }
+}
+
+pub(crate) fn voice_for(model: Model) -> crate::audio::KeypadVoice {
+    use crate::audio::KeypadVoice;
+    match model {
+        Model::Pc1550 => KeypadVoice::Classic,
+        Model::Pc1832 => KeypadVoice::Pk5500,
+        Model::Vista20p => KeypadVoice::Vista6160,
+    }
+}
+
+pub(crate) enum NetworkAction {
+    Code(String, Option<u8>),
+    Quick(Key),
+    Shortcut(Key),
+    Status,
+}

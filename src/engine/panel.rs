@@ -2563,6 +2563,18 @@ impl Panel {
                 let how = if key == Key::Stay { ArmHow::StayKey } else { ArmHow::Quick };
                 self.arm(how, 0, now);
             }
+            super::NetworkAction::Shortcut(key) if self.model == Model::Pc1832 && matches!(self.kp, KpMode::Normal) => {
+                self.last_key_at = now;
+                match key {
+                    Key::Left => self.lcd_scroll = self.lcd_scroll.saturating_sub(1),
+                    Key::Right => self.lcd_scroll = self.lcd_scroll.saturating_add(1),
+                    Key::Chime if self.ee.entry_or(self.model, "000.3", 0, 6) == 6 => self.toggle_chime_at(now),
+                    Key::Reset if !self.is_on() && self.ee.entry_or(self.model, "000.4", 0, 14) == 14 => self.sensor_reset(now),
+                    Key::Exit if self.ee.entry_or(self.model, "000.5", 0, 16) == 16 => self.quick_exit(now),
+                    _ => {}
+                }
+                self.dirty = true;
+            }
             super::NetworkAction::Status if self.model == Model::Vista20p && matches!(self.vista_mode, VistaKp::Normal) => {
                 self.press_vista(Key::Star, now);
             }

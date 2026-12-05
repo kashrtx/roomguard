@@ -1,5 +1,6 @@
 //! A single authoritative panel with certificate-pinned LAN keypads.
-//! Discovery is a hint. Only the fingerprint in a link code or saved pairing is trusted.
+//! A temporary six-digit code authenticates SRP pairing before the host approves.
+//! Discovery is a hint. Subsequent sessions pin the certificate learned during pairing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -15,8 +16,10 @@ use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme, StreamOwned};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use sha2::Sha256;
+use srp::{client::SrpClient, groups::G_2048, server::SrpServer};
 
-use crate::audio::{BellPattern, Pattern};
+use crate::audio::{BellPattern, KeypadCue, Pattern};
 use crate::engine::{EngineMsg, View};
 use crate::engine::types::{Key, Led, Model, SirenModel, StatusKind, ZoneView};
 use crate::util;
@@ -27,8 +30,9 @@ const QUERY: &[u8] = b"RoomGuard discover 1";
 const MAX_FRAME: usize = 24 * 1024;
 const MAX_CONNECTIONS: usize = 20;
 const MAX_DEVICES: usize = 12;
-const IO_TIMEOUT: Duration = Duration::from_secs(3);
+const IO_TIMEOUT: Duration = Duration::from_secs(6);
 const INVITE_TIME: Duration = Duration::from_secs(180);
+const INVITE_ATTEMPTS: u8 = 5;
 pub const CAMERA_GRACE: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +79,17 @@ pub struct Snapshot {
     pub siren: SirenModel,
     pub buzzer: u8,
     pub cue: Option<(u64, crate::audio::ChimeKind)>,
+    #[serde(default)]
+    pub audio: Vec<(u64, KeypadCue)>,
+    #[serde(default)]
+    pub lcd_cursor: Option<(usize, usize)>,
+    #[serde(default)]
+    pub all_on: bool,
+    #[serde(default = "full_voice")]
+    pub voice_level: u8,
 }
+
+fn full_voice() -> u8 { 3 }
 
 impl Snapshot {
     pub fn new(view: &View, epoch: u64, sounder: Pattern, bell: BellPattern, buzzer: u8, cue: Option<(u64, crate::audio::ChimeKind)>) -> Self {
@@ -90,6 +104,8 @@ impl Snapshot {
             revision: 0, epoch, model: view.model, status: view.status, title, detail, lcd,
             leds: view.leds, lcd_leds: view.lcd_leds, backlight: view.backlight, contrast: view.contrast,
             armed: view.armed, zones: view.zones.clone(), sounder, bell, siren: view.siren, buzzer, cue,
+            audio: Vec::new(), lcd_cursor: (!view.programming).then_some(view.lcd_cursor).flatten(),
+            all_on: view.all_on, voice_level: full_voice(),
         }
     }
 
@@ -104,7 +120,8 @@ impl Snapshot {
         };
         View {
             seq: self.revision, model: self.model, status: self.status, lcd: self.lcd.clone(), leds: self.leds,
-            lcd_leds: self.lcd_leds, backlight: self.backlight, contrast: self.contrast, armed: self.armed,
+            lcd_leds: self.lcd_leds, lcd_cursor: self.lcd_cursor, all_on: self.all_on,
+            backlight: self.backlight, contrast: self.contrast, armed: self.armed,
             status_title: if fresh { self.title.clone() } else { "Host disconnected".into() }, status_detail: detail,
             zones: self.zones.clone(), bell: fresh && self.bell != BellPattern::Off, siren: self.siren,
             hint: if fresh { "Network keypad · Panel settings are on the host".into() } else { "Waiting for RoomGuard host".into() },
@@ -194,7 +211,10 @@ struct Trusted {
     model: Option<Model>,
 }
 struct Invite {
-    secret: String,
+    code: String,
+    salt: [u8; 16],
+    verifier: Vec<u8>,
+    remaining: u8,
     end: Instant,
 }
 enum Decision {
@@ -279,7 +299,7 @@ impl Handle {
         let now = Instant::now();
         let invite = s.invite.as_ref().and_then(|i| {
             let seconds = i.end.checked_duration_since(now)?.as_secs();
-            Some((format!("RG1-{}-{}", s.fingerprint, i.secret), seconds))
+            (i.remaining > 0).then(|| (i.code.clone(), seconds))
         });
         let mut pending: Vec<Pending> = s.joins.values()
             .filter(|j| now < j.end && matches!(j.decision, Decision::Pending))
@@ -293,12 +313,27 @@ impl Handle {
     }
     pub fn invite(&self) {
         if self.mode != Mode::Host { return; }
-        match secret(16) {
-            Ok(secret) => {
-                let mut s = self.state();
-                if s.identity.is_some() {
-                    s.invite = Some(Invite { secret, end: Instant::now() + INVITE_TIME });
-                }
+        let fingerprint = self.state().fingerprint.clone();
+        if fingerprint.is_empty() { return; }
+        let generated = (|| {
+            // Rejection sampling keeps all six-digit codes equally likely, including leading zeroes.
+            let upper = u32::MAX - u32::MAX % 1_000_000;
+            let code = loop {
+                let draw = u32::from_be_bytes(random_bytes()?);
+                if draw < upper { break format!("{:06}", draw % 1_000_000); }
+            };
+            let salt = random_bytes()?;
+            let verifier = SrpClient::<Sha256>::new(&G_2048)
+                .compute_verifier(&pairing_identity(&fingerprint), code.as_bytes(), &salt);
+            Ok::<_, io::Error>(Invite {
+                code, salt, verifier, remaining: INVITE_ATTEMPTS, end: Instant::now() + INVITE_TIME,
+            })
+        })();
+        match generated {
+            Ok(invitation) => {
+                let mut state = self.state();
+                state.invite = Some(invitation);
+                state.message = "Hosting on this network".into();
             }
             Err(error) => self.message(error.to_string()),
         }
@@ -426,10 +461,28 @@ fn equal(a: &str, b: &str) -> bool { bool::from(a.as_bytes().ct_eq(b.as_bytes())
 fn is_hex(text: &str, length: usize) -> bool { text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit()) }
 fn pin(cert: &[u8]) -> String { util::sha256_hex(cert)[..32].to_owned() }
 
-fn split_code(code: &str) -> Option<(String, String)> {
-    let normalized = code.trim().to_ascii_lowercase();
-    let (fingerprint, invite) = normalized.strip_prefix("rg1-")?.split_once('-')?;
-    (is_hex(fingerprint, 32) && is_hex(invite, 32)).then(|| (fingerprint.into(), invite.into()))
+fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+    let mut result = [0; N];
+    getrandom::getrandom(&mut result).map_err(|_| io::Error::other("Secure random values are unavailable"))?;
+    Ok(result)
+}
+
+fn short_code(value: &str) -> Option<String> {
+    let code: String = value.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    (code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+}
+
+fn pairing_identity(fingerprint: &str) -> Vec<u8> {
+    // Bind both proofs to the certificate on this TLS connection. A relay with
+    // a different certificate cannot forward a valid proof to the real host.
+    format!("RoomGuard pairing v2/{fingerprint}").into_bytes()
+}
+
+fn srp_public(field: &str) -> io::Result<Vec<u8>> {
+    if field.is_empty() || field.len() > 512 || field.starts_with("00") {
+        return Err(invalid("Invalid pairing parameters"));
+    }
+    util::hex_decode(field).ok_or_else(|| invalid("Invalid pairing parameters"))
 }
 
 fn name(str: &str) -> String {
@@ -484,7 +537,8 @@ fn prepare(tcp: &TcpStream) -> io::Result<()> {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
-    Pair { code: String, name: String, camera: bool },
+    PairStart { public: String },
+    PairProof { proof: String, name: String, camera: bool },
     Login { device: String, token: String },
     Wait,
     Poll { revision: u64, epoch: u64, keys: Vec<u8>, camera: Option<CameraReport> },
@@ -494,6 +548,8 @@ enum Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Reply<'a> {
     Error { message: &'static str },
+    PairChallenge { public: &'a str, salt: &'a str },
+    PairVerified { proof: &'a str },
     Pending,
     Joined { fingerprint: &'a str, device: &'a str, token: &'a str },
     State { panel: Option<&'a Snapshot>, remaining_ms: Option<u64> },
@@ -504,6 +560,8 @@ enum Reply<'a> {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Incoming {
     Error { message: String },
+    PairChallenge { public: String, salt: String },
+    PairVerified { proof: String },
     Pending,
     Joined { fingerprint: String, device: String, token: String },
     State { panel: Option<Snapshot>, remaining_ms: Option<u64> },
@@ -556,8 +614,9 @@ fn host(handle: &Handle, cfg: &Config, engine: Sender<EngineMsg>) -> io::Result<
         if let Ok((len, address)) = udp.recv_from(&mut packet) {
             if matches!(address.ip(), std::net::IpAddr::V4(ip) if local_ip(ip)) && &packet[..len] == QUERY {
                 let now = Instant::now();
-                greetings.retain(|_, last| now.saturating_duration_since(*last) < Duration::from_secs(1));
-                if greetings.len() < 64 && greetings.insert(address.ip(), now).is_none() {
+                greetings.retain(|_, last| now.saturating_duration_since(*last) < Duration::from_millis(250));
+                if greetings.len() < 64 && !greetings.contains_key(&address.ip()) {
+                    greetings.insert(address.ip(), now);
                     let _ = udp.send_to(&announcement, address);
                 }
             }
@@ -588,14 +647,20 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
     prepare(&tcp)?;
     let mut wire = BufReader::new(StreamOwned::new(ServerConnection::new(tls).map_err(io::Error::other)?, tcp));
     let (device, token) = match receive(&mut wire)? {
-        Request::Pair { code, name: label, camera } => {
-            let pending = match begin_join(handle, &code, &label, camera, ip) {
+        Request::PairStart { public } => {
+            let pending = match authenticate_pairing(&mut wire, handle, ip, &public) {
                 Ok(pending) => pending,
                 Err(_) => {
-                    send(wire.get_mut(), &Reply::Error { message: "Invalid or expired link code." })?;
+                    send(wire.get_mut(), &Reply::Error {
+                        message: "Pairing failed. Check the six-digit code or generate a new one on the host.",
+                    })?;
                     return Ok(());
                 }
             };
+            let _cleanup = PendingConnection { handle, id: &pending.info.id };
+            if !matches!(receive(&mut wire)?, Request::Wait) {
+                return Err(invalid("Invalid approval poll"));
+            }
             loop {
                 if Instant::now() >= pending.end || handle.stopped.load(Ordering::Relaxed) {
                     send(wire.get_mut(), &Reply::Error { message: "The approval window expired." })?;
@@ -682,16 +747,59 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
 
 struct JoinStart { info: Pending, end: Instant }
 
-fn begin_join(handle: &Handle, code: &str, label: &str, camera: bool, address: Ipv4Addr) -> io::Result<JoinStart> {
+struct PendingConnection<'a> {
+    handle: &'a Handle,
+    id: &'a str,
+}
+
+impl Drop for PendingConnection<'_> {
+    fn drop(&mut self) {
+        self.handle.state().joins.remove(self.id);
+        self.handle.context.request_repaint();
+    }
+}
+
+fn authenticate_pairing(
+    wire: &mut BufReader<StreamOwned<ServerConnection, TcpStream>>,
+    handle: &Handle, address: Ipv4Addr, public: &str,
+) -> io::Result<JoinStart> {
+    let a_pub = srp_public(public)?;
+    let (salt, verifier) = {
+        let mut state = handle.state();
+        let invite = state.invite.as_mut()
+            .filter(|i| Instant::now() < i.end && i.remaining > 0)
+            .ok_or_else(|| invalid("Pairing code has expired"))?;
+        invite.remaining -= 1;
+        (invite.salt, invite.verifier.clone())
+    };
+    let server = SrpServer::<Sha256>::new(&G_2048);
+    let b = random_bytes::<32>()?;
+    let b_pub = server.compute_public_ephemeral(&b, &verifier);
+    let exchange = server.process_reply(&b, &verifier, &a_pub).map_err(|_| invalid("Invalid pairing parameters"))?;
+    send(wire.get_mut(), &Reply::PairChallenge {
+        public: &util::hex_encode(&b_pub), salt: &util::hex_encode(&salt),
+    })?;
+    let Request::PairProof { proof, name, camera } = receive(wire)? else {
+        return Err(invalid("Expected pairing proof"));
+    };
+    let proof = is_hex(&proof, 64).then(|| util::hex_decode(&proof)).flatten()
+        .ok_or_else(|| invalid("Invalid pairing proof"))?;
+    exchange.verify_client(&proof).map_err(|_| invalid("Incorrect pairing code"))?;
+    let pending = begin_join(handle, &salt, &name, camera, address)?;
+    send(wire.get_mut(), &Reply::PairVerified { proof: &util::hex_encode(exchange.proof()) })?;
+    Ok(pending)
+}
+
+fn begin_join(handle: &Handle, salt: &[u8; 16], label: &str, camera: bool, address: Ipv4Addr) -> io::Result<JoinStart> {
     let now = Instant::now();
     let mut s = handle.state();
     s.joins.retain(|_, p| now < p.end);
     let actual = s.invite.as_ref().filter(|i| now < i.end);
-    if !is_hex(code, 32) || !actual.is_some_and(|i| equal(code, &i.secret)) || s.joins.len() >= 4 {
-        return Err(invalid("Invalid or expired link code"));
+    if !actual.is_some_and(|i| i.salt == *salt) || s.joins.len() >= 4 {
+        return Err(invalid("Invalid or expired pairing request"));
     }
-    s.invite = None;
     let info = Pending { id: secret(16)?, name: name(label), camera, address };
+    s.invite = None;
     let end = now + INVITE_TIME;
     s.joins.insert(info.id.clone(), Join { info: info.clone(), end, decision: Decision::Pending });
     handle.context.request_repaint();
@@ -699,11 +807,11 @@ fn begin_join(handle: &Handle, code: &str, label: &str, camera: bool, address: I
 }
 
 #[derive(Debug)]
-struct Pinned(String);
+struct Pinned(Option<String>);
 
 impl ServerCertVerifier for Pinned {
     fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
-        if equal(&pin(end_entity.as_ref()), &self.0) {
+        if self.0.as_ref().is_none_or(|expected| equal(&pin(end_entity.as_ref()), expected)) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure))
@@ -729,9 +837,13 @@ fn connect(address: &str, fingerprint: &str) -> io::Result<ClientWire> {
 }
 
 fn connect_to(address: SocketAddr, fingerprint: &str) -> io::Result<ClientWire> {
+    connect_with(address, Some(fingerprint))
+}
+
+fn connect_with(address: SocketAddr, fingerprint: Option<&str>) -> io::Result<ClientWire> {
     let tls = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions().map_err(io::Error::other)?
-        .dangerous().with_custom_certificate_verifier(Arc::new(Pinned(fingerprint.into()))).with_no_client_auth();
+        .dangerous().with_custom_certificate_verifier(Arc::new(Pinned(fingerprint.map(str::to_owned)))).with_no_client_auth();
     let server = ServerName::try_from("roomguard.local").map_err(io::Error::other)?;
     let tcp = socket(address)?;
     Ok(BufReader::new(StreamOwned::new(ClientConnection::new(Arc::new(tls), server).map_err(io::Error::other)?, tcp)))
@@ -740,12 +852,19 @@ fn connect_to(address: SocketAddr, fingerprint: &str) -> io::Result<ClientWire> 
 fn discover() -> Vec<HostFound> {
     let Ok(udp) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return Vec::new(); };
     if udp.set_broadcast(true).is_err() || udp.set_read_timeout(Some(Duration::from_millis(100))).is_err() { return Vec::new(); }
-    let _ = udp.send_to(QUERY, (Ipv4Addr::BROADCAST, DISCOVERY_PORT));
-    let _ = udp.send_to(QUERY, (Ipv4Addr::LOCALHOST, DISCOVERY_PORT));
+    let mut destinations = HashSet::from([Ipv4Addr::BROADCAST, Ipv4Addr::LOCALHOST]);
+    if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        for interface in interfaces {
+            if let if_addrs::IfAddr::V4(network) = interface.addr {
+                if let Some(address) = network.broadcast { destinations.insert(address); }
+            }
+        }
+    }
+    for address in destinations { let _ = udp.send_to(QUERY, (address, DISCOVERY_PORT)); }
     let mut hosts = Vec::new();
     let mut known = HashSet::new();
     let mut bytes = [0; 512];
-    let end = Instant::now() + Duration::from_millis(450);
+    let end = Instant::now() + Duration::from_millis(800);
     while Instant::now() < end && hosts.len() < MAX_CONNECTIONS {
         if let Ok((size, ip)) = udp.recv_from(&mut bytes) {
             if let Ok(mut host) = serde_json::from_slice::<HostFound>(&bytes[..size]) {
@@ -761,9 +880,33 @@ fn discover() -> Vec<HostFound> {
 }
 
 fn join(handle: &Handle, address: &str, code: &str, label: &str, camera: bool) -> io::Result<Credential> {
-    let (fingerprint, code) = split_code(code).ok_or_else(|| invalid("Paste the complete RG1 link code from the host"))?;
-    let mut wire = connect(address, &fingerprint)?;
-    send(wire.get_mut(), &Request::Pair { code, name: name(label), camera })?;
+    let code = short_code(code).ok_or_else(|| invalid("Enter the six-digit pairing code shown on the host"))?;
+    let ip = address.trim().parse::<Ipv4Addr>().ok().filter(|ip| local_ip(*ip))
+        .ok_or_else(|| invalid("Choose a host or enter its local IPv4 address"))?;
+    let mut wire = connect_with((ip, PANEL_PORT).into(), None)?;
+    let client = SrpClient::<Sha256>::new(&G_2048);
+    let a = random_bytes::<32>()?;
+    send(wire.get_mut(), &Request::PairStart { public: util::hex_encode(&client.compute_public_ephemeral(&a)) })?;
+    let challenge = receive(&mut wire)?;
+    let certs = wire.get_ref().conn.peer_certificates().ok_or_else(|| invalid("Host certificate unavailable"))?;
+    let fingerprint = certs.first().map(|cert| pin(cert.as_ref())).ok_or_else(|| invalid("Host certificate unavailable"))?;
+    let (public, salt) = match challenge {
+        Incoming::PairChallenge { public, salt } if is_hex(&salt, 32) => (srp_public(&public)?, util::hex_decode(&salt).unwrap()),
+        Incoming::Error { message } => return Err(invalid(&message)),
+        _ => return Err(invalid("This host needs the six-digit pairing update")),
+    };
+    let exchange = client.process_reply(&a, &pairing_identity(&fingerprint), code.as_bytes(), &salt, &public)
+        .map_err(|_| invalid("Invalid pairing challenge"))?;
+    send(wire.get_mut(), &Request::PairProof { proof: util::hex_encode(exchange.proof()), name: name(label), camera })?;
+    match receive(&mut wire)? {
+        Incoming::PairVerified { proof } if is_hex(&proof, 64) => {
+            let proof = util::hex_decode(&proof).ok_or_else(|| invalid("Invalid host pairing proof"))?;
+            exchange.verify_server(&proof).map_err(|_| invalid("Host could not prove the pairing code"))?;
+        }
+        Incoming::Error { message } => return Err(invalid(&message)),
+        _ => return Err(invalid("The host did not authenticate the pairing code")),
+    }
+    send(wire.get_mut(), &Request::Wait)?;
     let end = Instant::now() + INVITE_TIME;
     while Instant::now() < end && !handle.stopped.load(Ordering::Relaxed) {
         match receive(&mut wire)? {
@@ -786,17 +929,20 @@ fn client(handle: &Handle, cfg: &Config, commands: Receiver<ClientCmd>) {
     let mut saved: Option<(Credential, String)> = util::load_json(&data("network-keypad.json"));
     let mut wire: Option<ClientWire> = None;
     let mut reconnect = Instant::now();
+    let mut discovery_at = Instant::now();
     let mut preferred = cfg.address.trim().to_owned();
     let mut revision = 0;
     let mut keys = VecDeque::new();
     let mut epoch = 0;
     let mut next_poll = Instant::now();
-    handle.message(if saved.is_some() { "Connecting to the saved RoomGuard host".into() } else { "Find a host and enter its link code".into() });
-    if saved.is_none() {
-        handle.state().hosts = discover();
-        handle.context.request_repaint();
-    }
+    handle.message(if saved.is_some() { "Connecting to the saved RoomGuard host".into() } else { "Find a host and enter its six-digit pairing code".into() });
     while !handle.stopped.load(Ordering::Relaxed) {
+        if saved.is_none() && wire.is_none() && Instant::now() >= discovery_at {
+            let hosts = discover();
+            handle.state().hosts = hosts;
+            handle.context.request_repaint();
+            discovery_at = Instant::now() + Duration::from_secs(8);
+        }
         let wait = if wire.is_some() { next_poll.saturating_duration_since(Instant::now()) } else { Duration::from_millis(150) };
         match commands.recv_timeout(wait) {
             Ok(ClientCmd::Discover) => {
@@ -941,22 +1087,26 @@ mod tests {
     }
 
     #[test]
-    fn pairing_consumes_the_invite_and_requires_an_exact_pin_format() {
-        let host = fixture();
-        let cert = identity();
+    fn pairing_consumes_the_invite_and_requires_six_digits() {
+        let (tx, _) = mpsc::channel();
+        let host = start(&Config::default(), tx, eframe::egui::Context::default());
         {
             let mut state = host.state();
-            state.fingerprint = pin(&cert.cert);
-            state.identity = Some(cert);
+            state.identity = Some(Identity { cert: Vec::new(), private_key: Vec::new(), devices: Vec::new() });
+            state.fingerprint = "a".repeat(32);
         }
+        let mut host = host;
+        host.mode = Mode::Host;
         host.invite();
-        let (_, code) = split_code(&host.display().invite.unwrap().0).unwrap();
-        assert!(begin_join(&host, &"d".repeat(32), "Bad", false, Ipv4Addr::LOCALHOST).is_err());
-        let pending = begin_join(&host, &code, "Tablet", false, Ipv4Addr::LOCALHOST).unwrap();
+        assert!(short_code(&host.display().invite.unwrap().0).is_some());
+        assert_eq!(short_code("001 234").as_deref(), Some("001234"));
+        assert!(short_code("1234").is_none());
+        let salt = host.state().invite.as_ref().unwrap().salt;
+        assert!(begin_join(&host, &[0; 16], "Bad", false, Ipv4Addr::LOCALHOST).is_err());
+        let pending = begin_join(&host, &salt, "Tablet", false, Ipv4Addr::LOCALHOST).unwrap();
         assert_eq!(host.display().pending[0].id, pending.info.id);
-        assert!(host.state().identity.as_ref().unwrap().devices.is_empty());
-        assert!(begin_join(&host, &code, "Replay", false, Ipv4Addr::LOCALHOST).is_err());
-        assert!(split_code("123456").is_none());
+        assert!(host.display().invite.is_none());
+        assert!(begin_join(&host, &salt, "Replay", false, Ipv4Addr::LOCALHOST).is_err());
     }
 
     #[test]

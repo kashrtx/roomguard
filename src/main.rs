@@ -42,12 +42,14 @@ fn main() -> eframe::Result<()> {
         .iter()
         .position(|a| a == "--screenshots")
         .map(|i| std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| "screenshots".to_string())));
+    let export = args.iter().position(|arg| arg == "--export-keypads")
+        .and_then(|index| args.get(index + 1)).map(std::path::PathBuf::from);
     // --minimized: used when RoomGuard opens at sign in.
     let minimized = args.iter().any(|a| a == "--minimized");
     // --restarted: started by an update or by Start over, so it waits for
     // the old copy to finish closing.
     let restarted = args.iter().any(|a| a == "--restarted");
-    if shots.is_some() {
+    if shots.is_some() || export.is_some() {
         app::prepare_demo_data();
     } else {
         desktop::ensure_linux_icon();
@@ -55,7 +57,7 @@ fn main() -> eframe::Result<()> {
     util::log_init();
     // Only one copy at a time. Opening it again brings the open window to the
     // front. Screenshot runs use their own throwaway data, so they skip this.
-    let guard = if shots.is_some() {
+    let guard = if shots.is_some() || export.is_some() {
         None
     } else {
         match single::acquire(restarted) {
@@ -71,12 +73,12 @@ fn main() -> eframe::Result<()> {
         || std::env::var("ROOMGUARD_RENDERER").map_or(false, |v| v.eq_ignore_ascii_case("gl") || v.eq_ignore_ascii_case("opengl"));
     let started = Arc::new(AtomicBool::new(false));
     let first = if want_gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
-    let mut result = run(first, shots.clone(), minimized, guard.clone(), started.clone());
+    let mut result = run(first, shots.clone(), export.clone(), minimized, guard.clone(), started.clone());
     if !want_gl && result.is_err() && !started.load(Ordering::SeqCst) {
         if let Err(e) = &result {
             util::log(&format!("the GPU renderer couldn't start ({}), drawing with OpenGL instead", e));
         }
-        result = run(eframe::Renderer::Glow, shots, minimized, guard, started);
+        result = run(eframe::Renderer::Glow, shots, export, minimized, guard, started);
     }
     // Anything saved during shutdown is still on its way to the disk.
     util::flush_saves(std::time::Duration::from_secs(4));
@@ -86,6 +88,7 @@ fn main() -> eframe::Result<()> {
 fn run(
     renderer: eframe::Renderer,
     shots: Option<std::path::PathBuf>,
+    export: Option<std::path::PathBuf>,
     minimized: bool,
     guard: Option<single::Guard>,
     started: Arc<AtomicBool>,
@@ -96,7 +99,10 @@ fn run(
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1180.0, 740.0])
         .with_icon(app::window_icon());
-    if shots.is_some() {
+    if export.is_some() {
+        viewport = viewport.with_inner_size([1440.0, 1200.0]);
+    }
+    if shots.is_some() || export.is_some() {
         viewport = viewport.with_resizable(false);
     }
     let options = eframe::NativeOptions { viewport, renderer, ..Default::default() };
@@ -110,7 +116,7 @@ fn run(
             }
             let how = if cc.wgpu_render_state.is_some() { "the GPU through wgpu" } else { "OpenGL" };
             util::log(&format!("drawing with {}", how));
-            Ok(Box::new(app::RoomGuardApp::new(cc, shots, minimized)) as Box<dyn eframe::App>)
+            Ok(Box::new(app::RoomGuardApp::new(cc, shots, minimized, export)) as Box<dyn eframe::App>)
         }),
     )
 }

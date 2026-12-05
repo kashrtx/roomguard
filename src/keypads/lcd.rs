@@ -125,6 +125,11 @@ pub fn draw(
         Pos2::new(BX + BW, (HINGE_Y + door_projection).max(BY + BH)),
     );
     let xf = Xf::fit(area, bounds, 14.0);
+    if let Some(g) = input.geometry.as_mut() {
+        let face = Rect::from_min_max(Pos2::new(BX, BY), Pos2::new(BX + BW, BY + BH));
+        g.panel(Rect::from_min_max(xf.p(bounds.min.x, bounds.min.y), xf.p(bounds.max.x, bounds.max.y)),
+            Rect::from_min_max(xf.p(face.min.x, face.min.y), xf.p(face.max.x, face.max.y)), xf);
+    }
 
     let p = ui.painter().clone();
     let l = lights;
@@ -257,6 +262,7 @@ pub fn draw(
     );
 
     let glass = lcd_outer.shrink(xf.s(1.8));
+    if let Some(g) = input.geometry.as_mut() { g.lcd(glass); }
     // Authentic PK5500 emerald/kelly-green LCD backlight color
     let unlit_top = dim(Color32::from_rgb(0x52, 0x6F, 0x40), l);
     let unlit_bot = dim(Color32::from_rgb(0x41, 0x5B, 0x32), l);
@@ -313,6 +319,7 @@ pub fn draw(
     for (i, color) in status_colors.iter().enumerate() {
         let y = BY + 33.0 + i as f32 * 15.6;
         let c = xf.p(icon_x, y);
+        if let Some(g) = input.geometry.as_mut() { g.light(c); }
         let lit = view.lcd_leds[i].lit(t);
         if lit {
             paint::glow(&p, c, xf.s(13.0), alpha(*color, 0.42 + 0.28 * (1.0 - l)));

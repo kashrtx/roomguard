@@ -661,10 +661,10 @@ impl Panel {
     }
 
     pub(crate) fn vista_network_command(&mut self, code: &str, command: u8, now: Instant) {
-        if !matches!(self.vista_mode, VistaKp::Normal | VistaKp::NightWait { .. }) || !matches!(command, 1 | 2 | 3 | 4 | 7) {
+        if !matches!(self.vista_mode, VistaKp::Normal | VistaKp::NightWait { .. }) || !matches!(command, 1 | 2 | 3 | 4 | 7 | 9) {
             return;
         }
-        if code.is_empty() && command != 1 {
+        if code.is_empty() && matches!(command, 2 | 3 | 4 | 7) {
             self.vista_mode = self.kv_command(String::new(), 0, true, Key::Digit(command), now);
             return;
         }

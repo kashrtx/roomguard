@@ -48,6 +48,11 @@ pub fn draw(
         Pos2::new(BX + BW, HINGE_Y + door_projection),
     );
     let xf = Xf::fit(area, bounds, 14.0);
+    if let Some(g) = input.geometry.as_mut() {
+        let face = Rect::from_min_max(Pos2::new(BX, BY), Pos2::new(BX + BW, HINGE_Y));
+        g.panel(Rect::from_min_max(xf.p(bounds.min.x, bounds.min.y), xf.p(bounds.max.x, bounds.max.y)),
+            Rect::from_min_max(xf.p(face.min.x, face.min.y), xf.p(face.max.x, face.max.y)), xf);
+    }
     let p = ui.painter().clone();
     let l = lights;
     let bl = view.backlight;
@@ -110,6 +115,9 @@ pub fn draw(
         dim(Color32::from_rgb(0xEA, 0xE8, 0xE3), l),
         Some(Stroke::new(0.9_f32, dim(Color32::from_rgb(0xD0, 0xCD, 0xC6), l))),
     );
+    if let Some(g) = input.geometry.as_mut() {
+        for y in [178.0, 144.0, 210.0] { g.light(xf.p(BX + 76.0, BY + y)); }
+    }
     let led_ready = view.lcd_leds[0];
     let led_armed = view.lcd_leds[1];
     let led_msg = view.lcd_leds[2];
@@ -146,6 +154,7 @@ pub fn draw(
         Some(Stroke::new(xf.s(0.6), dim(Color32::from_rgb(0xC5, 0xC8, 0xC3), l))),
     );
     let lcd = bezel.shrink2(Vec2::new(xf.s(5.0), xf.s(5.0)));
+    if let Some(g) = input.geometry.as_mut() { g.lcd(lcd); }
     draw_lcd(&p, &xf, lcd, &view.lcd, view.lcd_cursor, bl, view.contrast, l, t, view.all_on);
     paint::lcd_reflection(&p, lcd, l);
 

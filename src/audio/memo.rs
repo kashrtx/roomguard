@@ -5,23 +5,11 @@ use cpal::{FromSample, Sample, SizedSample};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const MAX_SECONDS: u64 = 150;
 
-#[derive(Clone, Debug)]
-pub struct Clip {
-    pub samples: Arc<[f32]>,
-    pub rate: u32,
-}
+#[path = "memo_api.rs"]
+mod api;
+pub use api::{Clip, Command, MAX_SECONDS, Result};
 
-pub enum Command {
-    Device(Option<String>),
-    Record(Instant),
-    Stop(Instant),
-    Test(Option<String>),
-    Cancel,
-}
-
-pub type Result = std::result::Result<Clip, String>;
 
 pub enum Event {
     Memo { id: Instant, result: Result },

@@ -2,6 +2,7 @@
 //! plastics, optical LCD depth, recessed LED lenses, and animated flip covers.
 
 pub mod classic;
+pub(crate) mod export;
 pub mod lcd;
 pub mod vista;
 
@@ -69,6 +70,7 @@ fn surrender_text_focus(ui: &egui::Ui) {
 
 /// Mouse, keyboard, and flip-cover animation state for the keypads.
 pub struct KeyInput {
+    geometry: Option<export::Geometry>,
     down: HashSet<Key>,
     kb_down: HashMap<Key, f64>,
     input_baseline: [u32; 2],
@@ -91,6 +93,7 @@ pub struct KeyInput {
 impl Default for KeyInput {
     fn default() -> Self {
         KeyInput {
+            geometry: None,
             down: HashSet::new(),
             kb_down: HashMap::new(),
             input_baseline: [0, 0],
@@ -143,6 +146,10 @@ impl KeyInput {
 
     /// One on screen key. Returns true while it's held down.
     pub fn key(&mut self, ui: &mut egui::Ui, rect: Rect, key: Key, engine: &EngineHandle, audio: &AudioHandle) -> bool {
+        if let Some(export) = self.geometry.as_mut() {
+            export.keys.push((key_id(key), export::rect_box(rect)));
+            return false;
+        }
         let id = egui::Id::new(("roomguard-key", key_id(key)));
         let resp = ui
             .interact(rect, id, egui::Sense::click_and_drag())

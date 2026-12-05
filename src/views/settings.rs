@@ -252,13 +252,14 @@ impl SettingsView {
             if let Some(address) = crate::lan::host_address() {
                 ui.label(format!("Local address  {address}"));
             }
-            if ui.button("Create link code").clicked() { engine.lan.invite(); }
+            if ui.button("Generate pairing code").clicked() { engine.lan.invite(); }
             if let Some((code, seconds)) = display.invite {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(theme::muted(format!("One use · {seconds}s left")));
-                    if ui.button("Copy link code").clicked() { ui.ctx().copy_text(code.clone()); }
+                    if ui.button("Copy code").clicked() { ui.ctx().copy_text(code.clone()); }
                 });
-                ui.add(egui::Label::new(RichText::new(code).monospace()).wrap());
+                ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).monospace().size(32.0).strong());
+                ui.label(theme::muted("Enter these six digits on the other keypad, then approve it here."));
             }
             for join in display.pending {
                 ui.push_id(&join.id, |ui| {
@@ -316,15 +317,18 @@ impl SettingsView {
             ui.label(theme::muted("Approve the camera and assign its zone on the host. This keypad sends motion state."));
             section(ui, "Find your host");
             if ui.button("Discover hosts").clicked() { engine.lan.discover(); }
+            if self.lan_address.is_empty() && display.hosts.len() == 1 {
+                self.lan_address = display.hosts[0].address.clone();
+            }
             for host in display.hosts {
                 if ui.selectable_label(self.lan_address == host.address, format!("{} · {}", host.name, host.address)).clicked() {
                     self.lan_address = host.address;
                 }
             }
             ui.add(egui::TextEdit::singleline(&mut self.lan_address).hint_text("Host IPv4 address").char_limit(15).desired_width(230.0));
-            ui.add(egui::TextEdit::singleline(&mut self.lan_code).hint_text("Paste the host link code").password(true).char_limit(80).desired_width(290.0));
+            ui.add(egui::TextEdit::singleline(&mut self.lan_code).hint_text("Six-digit code").char_limit(7).desired_width(145.0));
             ui.horizontal_wrapped(|ui| {
-                let ready = !self.lan_address.trim().is_empty() && !self.lan_code.trim().is_empty();
+                let ready = !self.lan_address.trim().is_empty() && self.lan_code.bytes().filter(u8::is_ascii_digit).count() == 6;
                 if ui.add_enabled(ready, egui::Button::new("Request approval")).clicked() {
                     engine.lan.pair(self.lan_address.clone(), std::mem::take(&mut self.lan_code), cfg.lan.name.clone(), cfg.lan.share_camera);
                 }
