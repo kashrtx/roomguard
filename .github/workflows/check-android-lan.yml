@@ -21,7 +21,7 @@ jobs:
       - name: Install headless desktop test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth xclip xdotool tesseract-ocr imagemagick python3-pil libasound2t64
+          sudo apt-get install -y xvfb xauth xclip xdotool tesseract-ocr imagemagick python3-pil libasound2t64 libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libx11-xcb1
       - name: Wait for the Linux release artifact
         env:
           GH_TOKEN: ${{ github.token }}

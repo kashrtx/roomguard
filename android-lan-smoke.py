@@ -200,6 +200,12 @@ try:
     find('Ready to arm',substring=True)
     print('Android reconnected with the same approved credential after the desktop host restarted.',flush=True)
     (results/'connected.png').write_bytes(adb('exec-out','screencap','-p'))
+except BaseException:
+    try:
+        (results/'android-failure.png').write_bytes(adb('exec-out','screencap','-p'))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    raise
 finally:
     if host.poll() is None:
         host.terminate()
