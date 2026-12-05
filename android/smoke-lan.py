@@ -113,13 +113,23 @@ def tap_scrolling(label):
     raise AssertionError('Missing scrollable control: ' + label)
 
 
-def type_text(label, content):
-    tap(label)
-    adb('shell','input','text',content)
-    time.sleep(.25)
-    keyboard = adb('shell','dumpsys','input_method')
-    if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
-        adb('shell','input','keyevent','4')
+def form_fields():
+    return [node for node in elements() if node.get('class') == 'android.widget.EditText']
+
+
+def set_form_field(index, content):
+    # Discovery can fill the address and move focus while the form is opening.
+    # Locate inputs by position and replace any text from a previous attempt.
+    for _ in range(3):
+        fields = form_fields()
+        assert len(fields) == 3, 'Expected address, code, and name inputs'
+        x, y = position(fields[index])
+        command = f'input tap {x} {y}; input keyevent 123 ' + ' '.join(['67'] * 15)
+        adb('shell', command + f'; input text {content}')
+        fields = form_fields()
+        if len(fields) == 3 and fields[index].get('text') == content:
+            return
+    raise AssertionError(f'Could not fill pairing input {index + 1}')
 
 
 def keys(labels):
@@ -197,24 +207,15 @@ try:
     print('Opened Android pairing settings.',flush=True)
     # Both discovery and manual entry are supported. The emulator routes 10.0.2.2
     # to the runner's desktop host and may already have filled it in via discovery.
-    entered_address = next(node for node in elements() if node.get('class') == 'android.widget.EditText').get('text')
-    if entered_address == '10.0.2.2':
+    if form_fields()[0].get('text') == '10.0.2.2':
         print('Android found the desktop host through discovery.', flush=True)
     else:
-        assert entered_address in ('', 'Host IPv4 address'), 'Unexpected host selected: ' + str(entered_address)
-        type_text('Host IPv4 address', '10.0.2.2')
+        set_form_field(0, '10.0.2.2')
     wrong = '000001' if code == '000000' else '000000'
-    type_text('Six-digit pairing code', wrong)
+    set_form_field(1, wrong)
     tap('Request approval')
     find('That pairing code is incorrect.')
-    field = next(node for node in elements() if node.get('class') == 'android.widget.EditText' and node.get('text') == wrong)
-    x, y = position(field)
-    adb('shell', 'input', 'tap', str(x), str(y))
-    adb('shell', 'input', 'keyevent', '123', *(['67'] * 6))
-    adb('shell', 'input', 'text', code)
-    keyboard = adb('shell', 'dumpsys', 'input_method')
-    if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
-        adb('shell', 'input', 'keyevent', '4')
+    set_form_field(1, code)
     tap('Request approval')
     print('Submitted the six-digit code to the desktop.',flush=True)
     button = wait_for(approval_button)
