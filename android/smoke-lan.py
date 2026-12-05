@@ -113,13 +113,32 @@ def tap_scrolling(label):
     raise AssertionError('Missing scrollable control: ' + label)
 
 
-def type_text(label, content):
-    tap(label)
-    adb('shell','input','text',content)
-    time.sleep(.25)
-    keyboard = adb('shell','dumpsys','input_method')
-    if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
-        adb('shell','input','keyevent','4')
+def close_keyboard():
+    status = adb('shell', 'dumpsys', 'input_method')
+    if b'mInputShown=true' in status:
+        adb('shell', 'input', 'keyevent', '4')
+
+
+def form_fields():
+    return [node for node in elements() if node.get('class') == 'android.widget.EditText']
+
+
+def set_form_field(index, content):
+    # Discovery can fill the address and move focus while the form is opening.
+    # Locate inputs by position and replace any text from a previous attempt.
+    for _ in range(3):
+        close_keyboard()
+        fields = form_fields()
+        if len(fields) <= index:
+            continue
+        x, y = position(fields[index])
+        command = f'input tap {x} {y}; input keyevent 123 ' + ' '.join(['67'] * 15)
+        adb('shell', command + f'; input text {content}')
+        close_keyboard()
+        fields = form_fields()
+        if len(fields) > index and fields[index].get('text') == content:
+            return
+    raise AssertionError(f'Could not fill pairing input {index + 1}')
 
 
 def keys(labels):
@@ -154,17 +173,15 @@ def discover():
 
 
 def desk_ready():
-    window = subprocess.run(['xdotool','search','--name','^RoomGuard$'],env=env,stdout=subprocess.PIPE)
-    if window.returncode == 0:
-        return window.stdout.decode().splitlines()[0]
-    return None
+    search = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^RoomGuard$'],
+                            env=env, stdout=subprocess.DEVNULL)
+    return search.returncode == 0
 
 
 host = desktop()
 try:
     wait_for(discover)
-    window = wait_for(desk_ready)
-    subprocess.run(['xdotool','windowfocus',window],env=env,check=True)
+    wait_for(desk_ready)
     for _ in range(5):
         tab = desktop_word('Network')
         if tab:
@@ -193,30 +210,23 @@ try:
     adb('install', '-r', sys.argv[1])
     adb('shell','pm','clear','org.roomguard.keypad')
     adb('shell','input','keyevent','82')
+    adb('shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '0')
     adb('shell','am','start','-W','-n','org.roomguard.keypad/.MainActivity')
     tap('Settings')
     tap_scrolling('Join a RoomGuard host')
     print('Opened Android pairing settings.',flush=True)
     # Both discovery and manual entry are supported. The emulator routes 10.0.2.2
     # to the runner's desktop host and may already have filled it in via discovery.
-    entered_address = next(node for node in elements() if node.get('class') == 'android.widget.EditText').get('text')
-    if entered_address == '10.0.2.2':
+    close_keyboard()
+    if form_fields()[0].get('text') == '10.0.2.2':
         print('Android found the desktop host through discovery.', flush=True)
     else:
-        assert entered_address in ('', 'Host IPv4 address'), 'Unexpected host selected: ' + str(entered_address)
-        type_text('Host IPv4 address', '10.0.2.2')
+        set_form_field(0, '10.0.2.2')
     wrong = '000001' if code == '000000' else '000000'
-    type_text('Six-digit pairing code', wrong)
+    set_form_field(1, wrong)
     tap('Request approval')
     find('That pairing code is incorrect.')
-    field = next(node for node in elements() if node.get('class') == 'android.widget.EditText' and node.get('text') == wrong)
-    x, y = position(field)
-    adb('shell', 'input', 'tap', str(x), str(y))
-    adb('shell', 'input', 'keyevent', '123', *(['67'] * 6))
-    adb('shell', 'input', 'text', code)
-    keyboard = adb('shell', 'dumpsys', 'input_method')
-    if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
-        adb('shell', 'input', 'keyevent', '4')
+    set_form_field(1, code)
     tap('Request approval')
     print('Submitted the six-digit code to the desktop.',flush=True)
     button = wait_for(approval_button)
