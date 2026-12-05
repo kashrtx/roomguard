@@ -154,17 +154,15 @@ def discover():
 
 
 def desk_ready():
-    window = subprocess.run(['xdotool','search','--name','^RoomGuard$'],env=env,stdout=subprocess.PIPE)
-    if window.returncode == 0:
-        return window.stdout.decode().splitlines()[0]
-    return None
+    search = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^RoomGuard$'],
+                            env=env, stdout=subprocess.DEVNULL)
+    return search.returncode == 0
 
 
 host = desktop()
 try:
     wait_for(discover)
-    window = wait_for(desk_ready)
-    subprocess.run(['xdotool','windowfocus',window],env=env,check=True)
+    wait_for(desk_ready)
     for _ in range(5):
         tab = desktop_word('Network')
         if tab:
