@@ -776,12 +776,15 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 home.configure(address.getText().toString(), token.getText().toString(), pin.getText().toString());
-                dialog.dismiss();
-                activateHome();
-                homeSettings();
             } catch (Exception failure) {
+                android.util.Log.w("RoomGuardHome", "Could not save the connection: " + failure.getClass().getName()
+                    + (failure.getStackTrace().length == 0 ? "" : " at " + failure.getStackTrace()[0]));
                 error(failure instanceof IllegalArgumentException ? failure.getMessage() : "Could not save the Home Assistant connection.");
+                return;
             }
+            dialog.dismiss();
+            activateHome();
+            homeSettings();
         });
     }
 

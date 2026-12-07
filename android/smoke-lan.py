@@ -279,6 +279,19 @@ def check_home_assistant():
             server.shutdown()
 
 
+if '--home-only' in sys.argv:
+    try:
+        adb('install', '-r', sys.argv[1])
+        adb('shell', 'input', 'keyevent', '82')
+        adb('shell', 'am', 'start', '-W', '-n', 'org.roomguard.keypad/.MainActivity')
+        find('Settings')
+        check_home_assistant()
+    finally:
+        diagnostic = adb('logcat', '-d', '-s', 'RoomGuardHome:V', 'AndroidRuntime:E', 'keystore:W')
+        print(diagnostic.decode(errors='replace'), flush=True)
+    raise SystemExit(0)
+
+
 host = desktop()
 try:
     wait_for(discover)

@@ -1,0 +1,46 @@
+name: Exercise Android direct Home Assistant
+on:
+  push:
+    branches: ['qa/android-home-direct']
+permissions:
+  contents: read
+jobs:
+  direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools ndk;27.2.12479018'
+          log-accepted-android-sdk-licenses: false
+      - name: Build the emulator test APK
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing"
+          openssl rand -hex 24 > "$RUNNER_TEMP/signing/password"
+          keytool -genkeypair -noprompt -keyalg RSA -keysize 2048 -alias roomguard -keystore "$RUNNER_TEMP/signing/qa.p12" -storetype PKCS12 -storepass:file "$RUNNER_TEMP/signing/password" -dname 'CN=RoomGuard emulator test'
+          export ROOMGUARD_ANDROID_KEYSTORE="$RUNNER_TEMP/signing/qa.p12"
+          export ROOMGUARD_ANDROID_PASS_FILE="$RUNNER_TEMP/signing/password"
+          android/build-apk.sh "$RUNNER_TEMP/roomguard-direct-qa.apk"
+      - name: Enable the emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: /usr/bin/python3 android/smoke-lan.py "$RUNNER_TEMP/roomguard-direct-qa.apk" --home-only
