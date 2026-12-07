@@ -1163,7 +1163,7 @@ fn all_three_keypads_render_without_panicking() {
 
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
-    let audio = crate::audio::start();
+    let audio = crate::audio::test_handle();
     let (tx, rx) = std::sync::mpsc::channel();
     let cam = crate::vision::start(crate::config::CameraCfg { enabled: false, ..Default::default() }, tx.clone(), ctx.clone());
     let notify = crate::notify::start(tx.clone());

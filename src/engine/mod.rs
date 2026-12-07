@@ -3119,7 +3119,7 @@ mod network_tests {
         lan.mode = LanMode::Host;
         let cam = crate::vision::start(cfg.camera.clone(), tx.clone(), ctx.clone());
         let mut engine = Engine::new(
-            cfg, crate::audio::start(), cam, notify::start(tx.clone()), ctx,
+            cfg, crate::audio::test_handle(), cam, notify::start(tx.clone()), ctx,
             Arc::new(Mutex::new(Arc::new(View::default()))), memo, ha::start(tx), lan,
         );
         engine.panel = Panel::new(model, PanelSave::fresh(model), Vec::new(), "Tester".into(), false, now);

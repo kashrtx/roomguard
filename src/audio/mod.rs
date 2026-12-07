@@ -188,6 +188,25 @@ pub fn start() -> AudioHandle {
     }
 }
 
+/// Lets panel tests exercise the engine without opening a native audio endpoint.
+#[cfg(test)]
+pub(crate) fn test_handle() -> AudioHandle {
+    let (tx, _rx) = mpsc::channel();
+    let output = OutputWorker {
+        tx,
+        ok: Arc::new(AtomicBool::new(true)),
+        status: Arc::new(Mutex::new(String::new())),
+        device_id: Arc::new(Mutex::new(None)),
+    };
+    AudioHandle {
+        keypad: output.clone(),
+        siren: output,
+        devices: Arc::new(Mutex::new(Endpoints::default())),
+        split: Arc::new(AtomicBool::new(false)),
+        covering: Arc::new(AtomicBool::new(false)),
+    }
+}
+
 fn start_output(name: &'static str, devices: Option<Arc<Mutex<Endpoints>>>, covering: Arc<AtomicBool>, siren: bool) -> OutputWorker {
     let (tx, rx) = mpsc::channel();
     let ok = Arc::new(AtomicBool::new(false));
