@@ -11,6 +11,8 @@ permissions:
 env:
   RELEASE_RUN: '47736119750'
   RELEASE_TAG: v2.4.1
+  FIXED_SOURCE: ac85166e4ef22294936c729790bdb525fc2b70e5
+  ORIGINAL_TAG: 215f40ebf00ac88846919bf0efbdf6c5315ed6e8
 
 jobs:
   verify:
@@ -26,12 +28,13 @@ jobs:
         run: |
           expected=$(git rev-list -n 1 "$RELEASE_TAG")
           test "$(gh run view "$RELEASE_RUN" --json headSha --jq .headSha)" = "$expected"
+          git diff --exit-code "$expected" "$FIXED_SOURCE" -- . ':(exclude)android'
           gh run view "$RELEASE_RUN" --json jobs | jq -e '
             [.jobs[] | select(.conclusion == "success") | .name] as $passed |
             (["Build Windows","Build macOS","Build Linux","Build and exercise Android keypad"] - $passed) == []'
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          packages: 'platform-tools build-tools;35.0.0'
           log-accepted-android-sdk-licenses: false
       - uses: actions/download-artifact@v4
         with:
@@ -40,6 +43,17 @@ jobs:
           merge-multiple: true
           run-id: ${{ env.RELEASE_RUN }}
           github-token: ${{ github.token }}
+      - uses: actions/checkout@v6
+        with:
+          ref: release-assets/2.4.1
+          path: signed-android
+      - name: Select the corrected signed APK
+        run: |
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=signed-android/roomguard-android.apk
+          "$tools/apksigner" verify --min-sdk-version 23 --print-certs "$apk" | grep -F '7ce6707a48364c3758c4fe5bda79818710d789362daa6f92ca2e287bbd60e0d7'
+          "$tools/aapt2" dump badging "$apk" | sed -n '1p' | grep -F "versionName='${RELEASE_TAG#v}'"
+          cp "$apk" dist/roomguard-android.apk
       - name: Prepare the emulator and desktop host
         run: |
           sudo apt-get update
@@ -71,5 +85,12 @@ jobs:
           for file in "${assets[@]}"; do
             test -s "$file"
           done
+          if gh release view "$RELEASE_TAG" --json isDraft >/dev/null 2>&1; then
+            echo "The tag already has a release."
+            exit 1
+          fi
+          test "$(git ls-remote --refs --tags origin "refs/tags/$RELEASE_TAG" | cut -f1)" = "$ORIGINAL_TAG"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' tag -f -a "$RELEASE_TAG" "$FIXED_SOURCE" -m "RoomGuard $RELEASE_TAG stable"
+          git push --force-with-lease="refs/tags/$RELEASE_TAG:$ORIGINAL_TAG" origin "refs/tags/$RELEASE_TAG"
           gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --draft --title "RoomGuard $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
           gh release edit "$RELEASE_TAG" --draft=false --latest
