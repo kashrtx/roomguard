@@ -385,6 +385,7 @@ try:
     check_home_assistant()
     (results/'home-assistant.png').write_bytes(adb('exec-out','screencap','-p'))
 except BaseException:
+    print(adb('logcat', '-d', '-s', 'RoomGuardHome:V', 'AndroidRuntime:E').decode(errors='replace'), flush=True)
     try:
         (results/'android-failure.png').write_bytes(adb('exec-out','screencap','-p'))
     except (OSError, subprocess.SubprocessError):
