@@ -278,13 +278,11 @@ impl Panel {
     /// Includes "bypassed" / "zone bypassed" when manual bypasses are active,
     /// without reading individual bypassed zone names.
     pub fn vista_speak_status(&mut self) {
-        if self.model != Model::Vista20p || !self.vista_voice_on {
+        if self.model != Model::Vista20p || !self.vista_voice_on || self.exit.is_some() {
             return;
         }
         let toks = if let Some(a) = &self.armed {
             self.vista_armed_tokens(a.mode, a.no_entry)
-        } else if let Some(ex) = &self.exit {
-            self.vista_exit_tokens(ex.how)
         } else {
             let mut t = vec!["disarmed".into()];
             if self.manual_bypass_any() {
@@ -298,6 +296,20 @@ impl Panel {
             t
         };
         self.vista_speak(toks);
+    }
+
+    pub(crate) fn vista_status_key(&mut self, now: Instant) {
+        if self.exit.is_some() {
+            return;
+        }
+        let repeat = self.vista_status_at.is_some_and(|at| now.saturating_duration_since(at) <= Duration::from_secs(10));
+        if repeat && self.armed.is_none() && !self.open_zones().is_empty() {
+            self.vista_status_at = None;
+            self.vista_speak_faults_up_to_3(now);
+        } else {
+            self.vista_status_at = Some(now);
+            self.vista_speak_status();
+        }
     }
 
     /// Displays a temporary 6160V alpha message anchored to `now` (deterministic in tests).
@@ -609,14 +621,7 @@ impl Panel {
                 self.key_beep();
                 if self.buf == "#0" {
                     self.buf.clear();
-                    let repeat = self.vista_status_at.map_or(false, |t| now.saturating_duration_since(t).as_secs() <= 10);
-                    if repeat && self.armed.is_none() && self.exit.is_none() && !self.open_zones().is_empty() {
-                        self.vista_status_at = None;
-                        self.vista_speak_faults_up_to_3(now);
-                    } else {
-                        self.vista_status_at = Some(now);
-                        self.vista_speak_status();
-                    }
+                    self.vista_status_key(now);
                     return VistaKp::Normal;
                 }
                 self.buf.clear();
@@ -686,14 +691,7 @@ impl Panel {
                 Key::Star => {
                     self.key_beep();
                     self.buf.clear();
-                    let repeat = self.vista_status_at.map_or(false, |t| now.saturating_duration_since(t).as_secs() <= 10);
-                    if repeat && self.armed.is_none() && self.exit.is_none() && !self.open_zones().is_empty() {
-                        self.vista_status_at = None;
-                        self.vista_speak_faults_up_to_3(now);
-                    } else {
-                        self.vista_status_at = Some(now);
-                        self.vista_speak_status();
-                    }
+                    self.vista_status_key(now);
                     return VistaKp::Normal;
                 }
                 Key::Digit(0) => {

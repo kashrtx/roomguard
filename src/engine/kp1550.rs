@@ -139,13 +139,7 @@ impl Panel {
             Key::Digit(8) if disarmed => KpMode::NeedCode { purpose: CodeFor::Installer, buf: String::new() },
             Key::Digit(9) if disarmed => KpMode::NeedCode { purpose: CodeFor::NoEntry, buf: String::new() },
             Key::Digit(0) => {
-                if self.armed.is_some() {
-                    self.quick_exit(now);
-                } else if disarmed && self.quick_arm_enabled() {
-                    self.arm(ArmHow::Quick, 0, now);
-                } else {
-                    self.error_tone();
-                }
+                self.quick_arm_or_exit(now);
                 KpMode::Normal
             }
             Key::Hash => KpMode::Normal,

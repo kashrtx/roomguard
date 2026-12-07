@@ -215,15 +215,25 @@ jobs:
           path: dist
           pattern: roomguard-*
           merge-multiple: true
-      - name: Release notes from CHANGELOG.md
+      - name: Check tagged release files and notes
         if: github.ref_type == 'tag'
-        run: python3 tools/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
+        run: |
+          grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          for asset in roomguard-android.apk roomguard-linux-x86_64 roomguard-macos-universal.dmg roomguard-windows-x86_64.exe; do
+            test -s "dist/$asset"
+          done
+          python3 tools/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
       - uses: softprops/action-gh-release@v2
         if: github.ref_type == 'tag'
         with:
           name: RoomGuard ${{ github.ref_name }}
           body_path: notes.md
-          files: dist/*
+          files: |
+            dist/roomguard-android.apk
+            dist/roomguard-linux-x86_64
+            dist/roomguard-macos-universal.dmg
+            dist/roomguard-windows-x86_64.exe
+          fail_on_unmatched_files: true
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}

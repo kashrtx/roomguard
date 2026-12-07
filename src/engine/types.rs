@@ -462,7 +462,11 @@ pub(crate) fn voice_for(model: Model) -> crate::audio::KeypadVoice {
 
 pub(crate) enum NetworkAction {
     Code(String, Option<u8>),
+    NoEntry(String),
+    QuickArmOrExit,
+    ReactivateInterior,
     Quick(Key),
     Shortcut(Key),
     Status,
+    VoiceStatus,
 }

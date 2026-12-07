@@ -3,6 +3,27 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.0] - 2026-12-06
+
+### Network keypads
+
+- Run RoomGuard on a desktop host and use Android tablets, phones, or other computers as keypads on the same network. Select a discovered host, enter a six-digit pairing code, and approve the device on the host. Paired keypads reconnect automatically, share the host's countdown and zone state, and use the host's Home Assistant configuration. A paired computer can also contribute its camera to the host.
+- The two OFF commands on the voice keypad stay in sync across devices. The first disarms and silences the alarm. The second clears alarm memory and resets the simulated smoke detectors after a fire alarm. Alarm memory survives a host restart.
+- Paired LED and LCD keypads now honor `*9` followed by a code for arming without entry delay, `*0` for quick arm or quick exit, and `*1` to reactivate interior zones when armed. Voice status follows the voice keypad's exit-delay rule.
+
+### Android wall keypad
+
+- Choose from the three desktop keypad faces. Android practice mode runs the desktop panel and audio engine. A paired device uses the host's selected panel. External siren playback is off by default on Android, with keypad sounds still enabled.
+- Wall Keypad mode hides the controls, uses a black background, and supports Day, Night, and Auto lighting. The keypad can shift slightly while idle, dim, and go black while network sync and audio continue. Hold the display or press Back to reveal controls. The first tap on the black screen wakes it.
+
+### Stability and updates
+
+- Active alarms block arming, panel changes, and desktop restarts even when the system was disarmed when the alarm started. Android practice mode also protects model changes during an alarm.
+- Camera preview and tracking now share the same frame. RoomGuard handles padded grayscale and color rows correctly. The Android audio worker stays asleep while the panel is quiet.
+- The desktop updater separates stable, beta, and experimental builds. It checks release file sizes and verifies GitHub's SHA-256 checksum when available before installing a download.
+
+Update the desktop host and the Android keypad to get all fixes. Existing pairings can reconnect. On Android, install the signed APK over your current RoomGuard build. [Network and wall keypad setup](https://github.com/kashrtx/roomguard/blob/v2.4.0/docs/NETWORK_KEYPADS.md)
+
 ## [2.4.0-beta.5] - 2026-12-05
 
 - Fixed a LAN input race that could discard the start of a second VISTA **code + OFF (1)** after the first OFF disarmed the host.

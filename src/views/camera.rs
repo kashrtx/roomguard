@@ -180,10 +180,10 @@ impl CameraView {
             Err(_) => return,
         };
         if let Some(pv) = &snap.preview {
-            if pv.seq != self.seq && pv.rgb.len() == pv.w * pv.h * 3 {
+            if pv.seq != self.seq && pv.frame.data.len() == pv.frame.w * pv.frame.h * 3 {
                 self.seq = pv.seq;
-                self.size = [pv.w, pv.h];
-                let img = egui::ColorImage::from_rgb([pv.w, pv.h], &pv.rgb);
+                self.size = [pv.frame.w, pv.frame.h];
+                let img = egui::ColorImage::from_rgb([pv.frame.w, pv.frame.h], &pv.frame.data);
                 match &mut self.tex {
                     Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                     None => self.tex = Some(ui.ctx().load_texture("camera-preview", img, egui::TextureOptions::LINEAR)),

@@ -340,9 +340,9 @@ impl SetupView {
 
         if cfg.camera.faces {
             if let Some(pv) = &preview {
-                if pv.seq != self.face_seq && pv.rgb.len() == pv.w * pv.h * 3 {
+                if pv.seq != self.face_seq && pv.frame.data.len() == pv.frame.w * pv.frame.h * 3 {
                     self.face_seq = pv.seq;
-                    let img = egui::ColorImage::from_rgb([pv.w, pv.h], &pv.rgb);
+                    let img = egui::ColorImage::from_rgb([pv.frame.w, pv.frame.h], &pv.frame.data);
                     match &mut self.face_tex {
                         Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                         None => self.face_tex = Some(ui.ctx().load_texture("setup-face-preview", img, egui::TextureOptions::LINEAR)),
@@ -354,7 +354,7 @@ impl SetupView {
             ui.horizontal_top(|ui| {
                 if let (Some(tex), Some(pv)) = (&self.face_tex, &preview) {
                     let pw = 240.0;
-                    let ph = (pw * pv.h as f32 / pv.w.max(1) as f32).clamp(135.0, 175.0);
+                    let ph = (pw * pv.frame.h as f32 / pv.frame.w.max(1) as f32).clamp(135.0, 175.0);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(pw, ph), Sense::hover());
                     let p = ui.painter_at(rect);
                     let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));

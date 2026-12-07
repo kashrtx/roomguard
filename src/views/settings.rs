@@ -113,7 +113,7 @@ impl SettingsView {
             self.lock_installer();
             return;
         }
-        if view.armed
+        if view.protection_active()
             || self.installer.unlocked.or(self.installer.requested).is_some_and(|model| model != view.model)
         {
             self.lock_installer();
@@ -190,17 +190,17 @@ impl SettingsView {
                             match self.tab {
                                 0 => self.general(ui, cfg, changed, view),
                                 1 => super::installer::ui(ui, cfg, changed, view, engine),
-                                2 => self.camera(ui, cfg, changed, cam, view.armed || network_keypad),
+                                2 => self.camera(ui, cfg, changed, cam, view.protection_active() || network_keypad),
                                 3 => self.sound(ui, cfg, changed, view, engine, audio),
                                 4 => self.monitoring(ui, cfg, changed, view, engine),
-                                5 => self.updates(ui, cfg, changed, updater),
+                                5 => self.updates(ui, cfg, changed, updater, network_keypad || !view.protection_active()),
                                 6 => self.home_ui.ui(ui, cfg, changed, view, engine),
                                 NETWORK_TAB => self.network(ui, cfg, changed, view, engine),
                                 INSTALLER_TAB if installer_open => {
                                     if ui.button("Lock Installer").clicked() {
                                         self.lock_installer();
                                     } else {
-                                        super::installer::advanced_ui(ui, &view.prog, view.armed, engine, &mut self.panel_ui);
+                                        super::installer::advanced_ui(ui, &view.prog, view.protection_active(), engine, &mut self.panel_ui);
                                     }
                                 }
                                 _ => self.about(ui, view, engine),
@@ -219,7 +219,7 @@ impl SettingsView {
     fn network(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &View, engine: &EngineHandle) {
         use crate::lan::Mode;
         let current = engine.lan.mode;
-        let can_change = !view.armed || current == Mode::Keypad;
+        let can_change = !view.protection_active() || current == Mode::Keypad;
         section(ui, "Network role");
         let next = self.lan_mode.get_or_insert(current);
         ui.add_enabled_ui(can_change, |ui| {
@@ -358,7 +358,7 @@ impl SettingsView {
         ui.add(egui::Label::new(theme::muted("The operator uses it when they message or call you.")).wrap());
 
         section(ui, "Keypad");
-        ui.add_enabled_ui(!view.armed, |ui| {
+        ui.add_enabled_ui(!view.protection_active(), |ui| {
             if ui.radio_value(&mut cfg.model, Model::Pc1550, "LED keypad (RmG Classic, PC1550 compatible, 6 zones)").changed() {
                 *changed = true;
             }
@@ -369,8 +369,8 @@ impl SettingsView {
                 *changed = true;
             }
         });
-        if view.armed {
-            ui.add(egui::Label::new(theme::muted("Disarm first to switch panels.")).wrap());
+        if view.protection_active() {
+            ui.add(egui::Label::new(theme::muted("Disarm or clear the active alarm to switch panels.")).wrap());
         }
         ui.add(
             egui::Label::new(theme::muted(
@@ -533,8 +533,8 @@ impl SettingsView {
             ))
             .wrap(),
         );
-        if view.armed {
-            ui.label(theme::muted("Disarm first to start over."));
+        if view.protection_active() {
+            ui.label(theme::muted("Disarm or clear the active alarm to start over."));
         } else if !self.confirm_wipe {
             if ui.button("Erase everything and start over").clicked() {
                 self.confirm_wipe = true;
@@ -679,9 +679,9 @@ impl SettingsView {
                 });
             }
             if let Some(pv) = &preview {
-                if pv.seq != self.face_seq && pv.rgb.len() == pv.w * pv.h * 3 {
+                if pv.seq != self.face_seq && pv.frame.data.len() == pv.frame.w * pv.frame.h * 3 {
                     self.face_seq = pv.seq;
-                    let img = egui::ColorImage::from_rgb([pv.w, pv.h], &pv.rgb);
+                    let img = egui::ColorImage::from_rgb([pv.frame.w, pv.frame.h], &pv.frame.data);
                     match &mut self.face_tex {
                         Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                         None => self.face_tex = Some(ui.ctx().load_texture("settings-face-preview", img, egui::TextureOptions::LINEAR)),
@@ -693,7 +693,7 @@ impl SettingsView {
                 if let (Some(tex), Some(pv)) = (&self.face_tex, &preview) {
                     ui.add_space(4.0);
                     let pw = 240.0;
-                    let ph = (pw * pv.h as f32 / pv.w.max(1) as f32).clamp(120.0, 180.0);
+                    let ph = (pw * pv.frame.h as f32 / pv.frame.w.max(1) as f32).clamp(120.0, 180.0);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(pw, ph), Sense::hover());
                     let p = ui.painter_at(rect);
                     let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
@@ -990,12 +990,13 @@ impl SettingsView {
 
     }
 
-    fn updates(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, updater: &Updater) {
+    fn updates(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, updater: &Updater, can_restart: bool) {
         section(ui, "Updates");
         if let Some(build) = crate::update::experimental_build() {
             ui.label(format!("Experimental build {build}"));
         } else {
-            ui.label(format!("Stable version {}", env!("CARGO_PKG_VERSION")));
+            let channel = if crate::update::beta_build() { "Beta" } else { "Stable" };
+            ui.label(format!("{channel} version {}", env!("CARGO_PKG_VERSION")));
         }
         if ui.checkbox(&mut cfg.check_updates, "Check for updates when RoomGuard starts").changed() {
             *changed = true;
@@ -1026,7 +1027,7 @@ impl SettingsView {
                 });
                 ui.horizontal(|ui| {
                     if super::accent_button(ui, "Download and install", theme::GREEN).clicked() {
-                        updater.install(rel.clone(), ui.ctx());
+                        updater.install(ui.ctx());
                     }
                     if ui.button("Open the release page").clicked() {
                         let _ = open::that(&rel.page);
@@ -1039,8 +1040,12 @@ impl SettingsView {
             }
             UpdateState::Ready(msg) => {
                 ui.label(RichText::new(msg).color(theme::GREEN));
-                if !cfg!(target_os = "macos") && ui.button("Restart now").clicked() {
-                    self.restart = true;
+                if !cfg!(target_os = "macos") {
+                    let response = ui.add_enabled(can_restart, egui::Button::new("Restart now"));
+                    if response.clicked() {
+                        self.restart = true;
+                    }
+                    response.on_disabled_hover_text("Disarm or clear the active alarm before restarting.");
                 }
             }
         }
@@ -1053,7 +1058,7 @@ impl SettingsView {
             version.push_str(&format!(" · Experimental {build}"));
         }
         let version_row = ui.add_enabled(
-            !view.armed && engine.lan.mode != crate::lan::Mode::Keypad,
+            !view.protection_active() && engine.lan.mode != crate::lan::Mode::Keypad,
             egui::Button::new(version).min_size(egui::vec2(148.0, 30.0)),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)

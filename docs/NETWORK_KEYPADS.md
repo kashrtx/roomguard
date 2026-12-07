@@ -15,13 +15,13 @@ Use one desktop as your RoomGuard host. All paired keypads use that host's activ
 - On Android 6.0 or later, install the signed release APK and open **Settings → Join a RoomGuard host**. Select the host and type the six digits shown on the PC. A manual IPv4 address is available if your router blocks discovery. The **Zones** drawer shows the host’s sensor status. **Play siren on this device** is off initially. The keypad’s sounder and voice still follow the host, and the device can keep its screen awake if you choose. The app requests microphone access only when you start a Vista voice memo in practice mode.
 - In Android practice mode, **LED**, **LCD**, and **Voice** select the exact desktop faces and shared panel firmware. Installer programming and timing use the original keypad commands in practice mode. A paired keypad takes its model from the host. Real sensor and Home Assistant settings are on the desktop host.
 
-On a network keypad, PC1550 and PC1832 use the host code to arm or disarm. VISTA uses the code followed by **OFF**, **AWAY**, **STAY**, **MAX**, **INSTANT**, or **CHIME**.
+On a network keypad, PC1550 and PC1832 use the host code to arm or disarm. Use **`*9` + code** to arm without entry delay, **`*0`** for quick arm or quick exit when enabled, and **`*1`** to reactivate interior zones while armed in Stay. VISTA uses the code followed by **OFF**, **AWAY**, **STAY**, **MAX**, **INSTANT**, or **CHIME**. Press **`# 0 *`** for voice status outside exit delay.
 
 After a VISTA alarm, use **code + OFF (1)** to silence and disarm. The keypads show **Disarmed · Alarm memory** until you enter **code + OFF (1)** again. You can enter the second command immediately. If the host restarts between commands, it restores the alarm memory for you to clear.
 
 Emergency keys require a hold and release. The **Zones** drawer or sidebar shows faults and bypassed zones. Use the host keypad for installer menus, user codes, and zone configuration.
 
-If an Android keypad finds the host but disconnects during verification on Windows or macOS, check the desktop version under **Settings → About**. Update the desktop host to **2.4.0-beta.4** or newer. Android beta.3 and newer can use the fixed host.
+If an Android keypad finds the host but disconnects during verification on Windows or macOS, check the desktop version under **Settings → About** and update to **2.4.0** or newer.
 
 ## Mount an Android keypad
 

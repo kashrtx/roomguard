@@ -19,7 +19,7 @@ final class LocalPanel {
         model = preferences.getString("localModel", "Vista20p");
     }
     String model() { return model; }
-    boolean active() { return snapshot().optBoolean("armed"); }
+    boolean active() { return snapshot().optBoolean("protection_active"); }
     long handle() {
         int index = PanelCore.model(model);
         if (handles[index] == 0)

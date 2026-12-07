@@ -74,20 +74,32 @@ pub fn decode(buf: &[u8], w: usize, h: usize, hint: Hint, max_w: usize) -> Optio
     if w == 0 || h == 0 {
         return None;
     }
-    let n = w * h;
-    let step = ((w + max_w.max(1) - 1) / max_w.max(1)).max(1);
-    if buf.len() == n * 3 {
-        return Some(sample_rgb(buf, w, h, step, hint == Hint::Bgr));
+    let n = w.checked_mul(h)?;
+    let rgb_len = n.checked_mul(3)?;
+    let step = w.div_ceil(max_w.max(1));
+    let stride = (buf.len() % h == 0).then_some(buf.len() / h);
+    if hint == Hint::Gray {
+        return Some(sample_gray(buf, w, h, stride.filter(|&s| s >= w)?, step));
     }
-    if hint != Hint::Nv12 && buf.len() >= n * 2 && buf.len() % h == 0 && buf.len() / h >= w * 2 {
-        let stride = buf.len() / h;
-        return Some(sample_422(buf, w, h, stride, step));
+    if matches!(hint, Hint::Rgb | Hint::Bgr) {
+        return Some(sample_rgb(buf, w, h, stride.filter(|&s| s >= w * 3)?, step, hint == Hint::Bgr));
     }
-    if buf.len() >= n + n / 2 {
+    if hint != Hint::Nv12 && hint != Hint::Yuyv && buf.len() == rgb_len {
+        return Some(sample_rgb(buf, w, h, w * 3, step, false));
+    }
+    if hint != Hint::Nv12 {
+        if let Some(stride) = stride.filter(|&s| s >= w.div_ceil(2) * 4) {
+            return Some(sample_422(buf, w, h, stride, step));
+        }
+        if hint == Hint::Yuyv {
+            return None;
+        }
+    }
+    if buf.len() >= n + w.div_ceil(2) * 2 * h.div_ceil(2) {
         return Some(sample_nv12(buf, w, h, step));
     }
-    if buf.len() >= n {
-        return Some(sample_gray(buf, w, h, step));
+    if hint != Hint::Nv12 && buf.len() >= n {
+        return Some(sample_gray(buf, w, h, w, step));
     }
     None
 }
@@ -106,7 +118,7 @@ fn decode_jpeg(buf: &[u8], max_w: usize) -> Option<Rgb> {
             h = sh as usize;
         }
     }
-    let px = dec.decode().ok()?;
+    let mut px = dec.decode().ok()?;
     let fmt = dec.info()?.pixel_format;
     let (w, h) = if px.len() == w * h * 3 || px.len() == w * h {
         (w, h)
@@ -115,11 +127,10 @@ fn decode_jpeg(buf: &[u8], max_w: usize) -> Option<Rgb> {
         (i2.width as usize, i2.height as usize)
     };
     match fmt {
-        jpeg_decoder::PixelFormat::RGB24 if px.len() >= w * h * 3 => Some(Rgb {
-            w,
-            h,
-            data: px[..w * h * 3].to_vec(),
-        }),
+        jpeg_decoder::PixelFormat::RGB24 if px.len() >= w * h * 3 => {
+            px.truncate(w * h * 3);
+            Some(Rgb { w, h, data: px })
+        }
         jpeg_decoder::PixelFormat::L8 if px.len() >= w * h => {
             let mut data = Vec::with_capacity(w * h * 3);
             for &v in &px[..w * h] {
@@ -146,13 +157,13 @@ fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
     ]
 }
 
-fn sample_rgb(buf: &[u8], w: usize, h: usize, step: usize, bgr: bool) -> Rgb {
+fn sample_rgb(buf: &[u8], w: usize, h: usize, stride: usize, step: usize, bgr: bool) -> Rgb {
     let ow = (w / step).max(1);
     let oh = (h / step).max(1);
     let mut data = Vec::with_capacity(ow * oh * 3);
     for oy in 0..oh {
         for ox in 0..ow {
-            let i = ((oy * step) * w + ox * step) * 3;
+            let i = (oy * step) * stride + ox * step * 3;
             if bgr {
                 data.extend_from_slice(&[buf[i + 2], buf[i + 1], buf[i]]);
             } else {
@@ -190,7 +201,8 @@ fn sample_422(buf: &[u8], w: usize, h: usize, stride: usize, step: usize) -> Rgb
     let oh = (h / step).max(1);
     let mut data = vec![0u8; ow * oh * 3];
     for oy in 0..oh {
-        let row = &buf[(oy * step) * stride..];
+        let start = (oy * step) * stride;
+        let row = &buf[start..start + stride];
         for ox in 0..ow {
             let x = ox * step;
             let pair = (x / 2) * 4;
@@ -214,14 +226,15 @@ fn sample_nv12(buf: &[u8], w: usize, h: usize, step: usize) -> Rgb {
     let ow = (w / step).max(1);
     let oh = (h / step).max(1);
     let uv = &buf[w * h..];
+    let uv_stride = w.div_ceil(2) * 2;
     let mut data = vec![0u8; ow * oh * 3];
     for oy in 0..oh {
         let y0 = oy * step;
         for ox in 0..ow {
             let x0 = ox * step;
             let luma = buf[y0 * w + x0];
-            let ui = (y0 / 2) * w + (x0 / 2) * 2;
-            let (u, v) = if ui + 1 < uv.len() { (uv[ui], uv[ui + 1]) } else { (128, 128) };
+            let ui = (y0 / 2) * uv_stride + (x0 / 2) * 2;
+            let (u, v) = (uv[ui], uv[ui + 1]);
             let px = yuv_to_rgb(luma, u, v);
             let o = (oy * ow + ox) * 3;
             data[o..o + 3].copy_from_slice(&px);
@@ -230,17 +243,39 @@ fn sample_nv12(buf: &[u8], w: usize, h: usize, step: usize) -> Rgb {
     Rgb { w: ow, h: oh, data }
 }
 
-fn sample_gray(buf: &[u8], w: usize, h: usize, step: usize) -> Rgb {
+fn sample_gray(buf: &[u8], w: usize, h: usize, stride: usize, step: usize) -> Rgb {
     let ow = (w / step).max(1);
     let oh = (h / step).max(1);
     let mut data = Vec::with_capacity(ow * oh * 3);
     for oy in 0..oh {
         for ox in 0..ow {
-            let v = buf[(oy * step) * w + ox * step];
+            let v = buf[(oy * step) * stride + ox * step];
             data.extend_from_slice(&[v, v, v]);
         }
     }
     Rgb { w: ow, h: oh, data }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn honors_raw_color_and_grayscale_row_padding() {
+        let gray = decode(&[10, 20, 99, 99, 30, 40, 99, 99], 2, 2, Hint::Gray, 2).unwrap();
+        assert_eq!(gray.data, [10, 10, 10, 20, 20, 20, 30, 30, 30, 40, 40, 40]);
+        let bgr = decode(&[3, 2, 1, 0, 6, 5, 4, 0], 1, 2, Hint::Bgr, 2).unwrap();
+        assert_eq!(bgr.data, [1, 2, 3, 4, 5, 6]);
+        assert!(decode(&[2, 3], 2, 2, Hint::Gray, 2).is_none());
+        assert!(decode(&[2, 3], 1, 2, Hint::Bgr, 2).is_none());
+    }
+
+    #[test]
+    fn nv12_can_read_the_last_chroma_pair_on_an_odd_width() {
+        let frame = decode(&[128, 128, 128, 128, 128, 128, 128, 128, 240, 128], 3, 2, Hint::Nv12, 3).unwrap();
+        assert_eq!(&frame.data[6..9], &frame.data[15..18]);
+        assert!(frame.data[8] > frame.data[6]);
+    }
 }
 
 /// Bilinear resize of a gray image. This is the exact sampling the face

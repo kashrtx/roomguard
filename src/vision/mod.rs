@@ -140,9 +140,7 @@ pub struct Overlay {
 
 pub struct Preview {
     pub seq: u64,
-    pub w: usize,
-    pub h: usize,
-    pub rgb: Vec<u8>,
+    pub frame: Arc<frame::Rgb>,
     pub ov: Overlay,
 }
 
@@ -1004,6 +1002,7 @@ impl Worker {
     }
 
     fn process_frame(&mut self, rgb: frame::Rgb) {
+        let rgb = Arc::new(rgb);
         let now = Instant::now();
         self.frame_no += 1;
         self.fps_n += 1;
@@ -1078,7 +1077,7 @@ impl Worker {
                         }
                     }
                 }
-                if !dead && due && pw.submit(pose::PoseJob { img: Arc::new(frame::Rgb { w, h, data: rgb.data.clone() }), zooms, captured_at: now, verify_face: self.face_check.is_some() }) {
+                if !dead && due && pw.submit(pose::PoseJob { img: Arc::clone(&rgb), zooms, captured_at: now, verify_face: self.face_check.is_some() }) {
                     self.pose_sent_at = Some(now);
                 }
             }
@@ -2003,7 +2002,7 @@ impl Worker {
         }
     }
 
-    fn publish(&mut self, rgb: frame::Rgb, m: &motion::MotionOut, xf: &ptz::Xf, now: Instant) {
+    fn publish(&mut self, rgb: Arc<frame::Rgb>, m: &motion::MotionOut, xf: &ptz::Xf, now: Instant) {
         self.seq += 1;
         let (sx, sy) = xf.view_scale();
         let mut ov = Overlay {
@@ -2068,8 +2067,7 @@ impl Worker {
         if self.ptz.active() {
             ov.ptz_line = format!("{}: {}", self.ptz.mode.label(), self.ptz.why);
         }
-        let frame::Rgb { w, h, data } = rgb;
-        let preview = Arc::new(Preview { seq: self.seq, w, h, rgb: data, ov });
+        let preview = Arc::new(Preview { seq: self.seq, frame: rgb, ov });
         let map_view = if self.frame_no % 30 == 0 {
             Some(MapView {
                 heat: self.map.heat.clone(),

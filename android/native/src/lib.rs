@@ -84,6 +84,10 @@ impl State {
         self.lease = self.lease.max(RATE);
     }
 
+    fn audio_pending(&self) -> bool {
+        self.lease > 0 || self.pattern != Pattern::Off || (self.show_siren && self.bell != BellPattern::Off)
+    }
+
     fn tick(&mut self) -> Value {
         let now = Instant::now();
         let wall = util::now_ms();
@@ -135,6 +139,7 @@ impl State {
             .or_else(|| panel.exit.map(|e| e.started + e.dur));
         json!({
             "model": panel.model, "status": status, "title": title, "detail": detail, "armed": panel.is_on(),
+            "protection_active": panel.protection_active(now),
             "lcd": lcd, "lcd_cursor": cursor, "lcd_leds": lights,
             "leds": if panel.model == Model::Pc1550 { panel.leds_1550(now) } else { [Led::Off; 11] },
             "all_on": panel.all_on(now), "backlight": backlight, "contrast": panel.contrast as f32 / 9.0,
@@ -229,7 +234,7 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_changeCode(mut env: J
     let slot = master_slot(state.panel.model);
     let old = read(&mut env, &old);
     let next = read(&mut env, &next);
-    if state.panel.is_on() || next.len() != state.panel.code_len() || !next.bytes().all(|b| b.is_ascii_digit())
+    if state.panel.protection_active(Instant::now()) || next.len() != state.panel.code_len() || !next.bytes().all(|b| b.is_ascii_digit())
         || state.panel.match_code(&old).as_deref() != Some(slot) { return 0; }
     state.panel.ee.set_code(slot, &next);
     1
@@ -257,8 +262,10 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_audioRemote(mut env: 
 }
 
 #[no_mangle]
-pub extern "system" fn Java_org_roomguard_keypad_PanelCore_siren(_: JNIEnv, _: JClass, handle: jlong, enabled: jboolean) {
-    state(handle).siren(enabled != 0);
+pub extern "system" fn Java_org_roomguard_keypad_PanelCore_siren(_: JNIEnv, _: JClass, handle: jlong, enabled: jboolean) -> jboolean {
+    let mut state = state(handle);
+    state.siren(enabled != 0);
+    u8::from(state.audio_pending())
 }
 
 #[no_mangle]
@@ -276,7 +283,7 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_audioEvent(mut env: J
 pub extern "system" fn Java_org_roomguard_keypad_PanelCore_render(env: JNIEnv, _: JClass, handle: jlong, target: JShortArray) -> jint {
     let Ok(length) = env.get_array_length(&target) else { return 0; };
     let mut state = state(handle);
-    if length <= 0 || state.lease == 0 && state.pattern == Pattern::Off && (!state.show_siren || state.bell == BellPattern::Off) {
+    if length <= 0 || !state.audio_pending() {
         return 0;
     }
     let length = (length as usize).min(4096);

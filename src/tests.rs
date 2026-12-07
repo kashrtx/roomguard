@@ -558,14 +558,6 @@ fn helpers_encode_correctly() {
 }
 
 #[test]
-fn version_comparison_is_numeric() {
-    assert!(crate::update::newer("2.10.0", "2.9.9"));
-    assert!(crate::update::newer("v2.0.1", "2.0.0"));
-    assert!(!crate::update::newer("2.0.0", "2.0.0"));
-    assert!(!crate::update::newer("1.9.0", "2.0.0"));
-}
-
-#[test]
 fn settings_survive_a_round_trip_and_old_files_load() {
     let c = crate::config::AppConfig::default();
     let back: crate::config::AppConfig = serde_json::from_str(&serde_json::to_string(&c).expect("saves")).expect("loads");

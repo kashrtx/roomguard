@@ -225,14 +225,7 @@ impl Panel {
             8 if disarmed => KpMode::NeedCode { purpose: CodeFor::Installer, buf: String::new() },
             9 if disarmed => KpMode::NeedCode { purpose: CodeFor::NoEntry, buf: String::new() },
             0 => {
-                if self.armed.is_some() {
-                    self.quick_exit(now);
-                } else if disarmed && self.quick_arm_enabled() {
-                    self.arm(ArmHow::Quick, 0, now);
-                } else {
-                    self.error_tone();
-                    self.temp_at("Function Not", "Available", 2000, now);
-                }
+                self.quick_arm_or_exit(now);
                 KpMode::Normal
             }
             _ => {

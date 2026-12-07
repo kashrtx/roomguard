@@ -407,9 +407,9 @@ impl RoomGuardApp {
                             ui.label(theme::muted("Network keypad"));
                             return;
                         }
-                        let armed = view.armed;
+                        let protected = view.protection_active();
                         let resp = ui
-                            .add_enabled_ui(!armed, |ui| {
+                            .add_enabled_ui(!protected, |ui| {
                                 if ui.selectable_label(self.cfg.model == Model::Vista20p, "Voice keypad").clicked() && self.cfg.model != Model::Vista20p {
                                     self.cfg.model = Model::Vista20p;
                                     *changed = true;
@@ -424,8 +424,8 @@ impl RoomGuardApp {
                                 }
                             })
                             .response;
-                        if armed {
-                            resp.on_disabled_hover_text("Disarm first to switch panels");
+                        if protected {
+                            resp.on_disabled_hover_text("Disarm or clear the active alarm to switch panels");
                         }
                     });
                 });
@@ -523,8 +523,12 @@ impl RoomGuardApp {
             });
     }
 
+    fn can_restart(&self, view: &View) -> bool {
+        self.engine.lan.mode == crate::lan::Mode::Keypad || !view.protection_active()
+    }
+
     /// The update banner along the top of the wall. Returns the height it uses.
-    fn update_banner(&mut self, ctx: &egui::Context, rect: Rect) -> f32 {
+    fn update_banner(&mut self, ctx: &egui::Context, rect: Rect, can_restart: bool) -> f32 {
         if self.update_dismissed || self.shots.is_some() {
             return 0.0;
         }
@@ -560,15 +564,19 @@ impl RoomGuardApp {
                                     self.save_at = Some(Instant::now());
                                 }
                                 if views::accent_button(ui, "Update now", theme::GREEN).clicked() {
-                                    self.updater.install(rel.clone(), ui.ctx());
+                                    self.updater.install(ui.ctx());
                                 }
                             }
                             (2, _) => {
                                 if ui.button("Later").clicked() {
                                     self.update_dismissed = true;
                                 }
-                                if !cfg!(target_os = "macos") && views::accent_button(ui, "Restart now", theme::GREEN).clicked() {
-                                    self.want_restart = true;
+                                if !cfg!(target_os = "macos") {
+                                    let response = ui.add_enabled(can_restart, egui::Button::new("Restart now"));
+                                    if response.clicked() {
+                                        self.want_restart = true;
+                                    }
+                                    response.on_disabled_hover_text("Disarm or clear the active alarm before restarting.");
                                 }
                             }
                             _ => {}
@@ -635,7 +643,7 @@ impl RoomGuardApp {
         paint::grad_rrect(&p, base, 0.0, paint::dim(Color32::from_rgb(0xEA, 0xE7, 0xE0), l), paint::dim(Color32::from_rgb(0xBC, 0xB7, 0xAD), l), Some(Stroke::NONE));
         p.line_segment([base.left_top(), base.right_top()], Stroke::new(1.0f32, paint::dim(Color32::from_rgb(0xAA, 0xA4, 0x99), l)));
 
-        let banner = if keypad_only { 0.0 } else { self.update_banner(ui.ctx(), rect) };
+        let banner = if keypad_only { 0.0 } else { self.update_banner(ui.ctx(), rect, self.can_restart(view)) };
         let bottom_margin = if keypad_only { 15.0 } else { 56.0 };
         let area = Rect::from_min_max(
             Pos2::new(rect.left() + 5.0, rect.top() + banner + 5.0),
@@ -688,7 +696,7 @@ impl RoomGuardApp {
         p.galley(Pos2::new(rect.center().x - hint_galley.size().x * 0.5, hint_y), hint_galley, paint::alpha(ink, 0.85));
     }
 
-    fn close_prompt(&mut self, ctx: &egui::Context, layout_locked: bool) {
+    fn close_prompt(&mut self, ctx: &egui::Context, view: &View, layout_locked: bool) {
         if !self.close_dialog {
             return;
         }
@@ -707,7 +715,8 @@ impl RoomGuardApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.set_width(440.0);
-                ui.label(RichText::new("RoomGuard is armed").font(theme::semi(19.0)));
+                let title = if view.status == StatusKind::Alarm { "RoomGuard is in alarm" } else { "RoomGuard is armed" };
+                ui.label(RichText::new(title).font(theme::semi(19.0)));
                 ui.add_space(4.0);
                 if needs_code {
                     ui.label("Enter your code to close RoomGuard.");
@@ -904,7 +913,7 @@ impl RoomGuardApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
-            if view.armed && self.shots.is_none() && self.engine.lan.mode != crate::lan::Mode::Keypad {
+            if !self.can_restart(&view) && self.shots.is_none() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1027,8 +1036,10 @@ impl RoomGuardApp {
         }
         if self.settings.wipe {
             self.settings.wipe = false;
-            self.start_fresh(ctx);
-            return;
+            if self.can_restart(&self.engine.view()) {
+                self.start_fresh(ctx);
+                return;
+            }
         }
         let mut setup_done = false;
         if let Some(setup) = self.setup.as_mut().filter(|_| !layout_locked) {
@@ -1043,7 +1054,7 @@ impl RoomGuardApp {
                 self.updater.check(ctx);
             }
         }
-        self.close_prompt(ctx, layout_locked);
+        self.close_prompt(ctx, &view, layout_locked);
         if changed {
             self.push_cfg();
         }
@@ -1055,10 +1066,12 @@ impl RoomGuardApp {
         }
         if self.want_restart {
             self.want_restart = false;
-            self.shutdown();
-            update::relaunch();
-            self.closing = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.can_restart(&self.engine.view()) {
+                self.shutdown();
+                update::relaunch();
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
         self.drive_shots(ctx, &view);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));

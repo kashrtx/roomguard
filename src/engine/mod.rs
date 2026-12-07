@@ -296,6 +296,12 @@ impl Default for View {
     }
 }
 
+impl View {
+    pub fn protection_active(&self) -> bool {
+        self.armed || self.ha_external_siren || self.status == StatusKind::Alarm
+    }
+}
+
 pub struct EngineHandle {
     pub lan: lan::Handle,
     pub tx: Sender<EngineMsg>,
@@ -739,7 +745,7 @@ impl Engine {
                 // memory. Other commands require the post-OFF snapshot.
                 let awaiting_off = matches!(self.lan_marker, Some((_, KeypadInputPhase::VistaAlarmMemory, _)));
                 let saw_disarm = self.lan_memory_revision.is_some_and(|first| revision >= first);
-                if awaiting_off && !saw_disarm && !matches!(&action, NetworkAction::Code(_, Some(1)) | NetworkAction::Status) {
+                if awaiting_off && !saw_disarm && !matches!(&action, NetworkAction::Code(_, Some(1)) | NetworkAction::Status | NetworkAction::VoiceStatus) {
                     continue;
                 }
                 self.panel.network_action(action, now);
@@ -983,7 +989,7 @@ impl Engine {
     }
 
     fn apply_panel_edit(&mut self, edit: PanelEdit, now: Instant) {
-        let busy = self.panel.is_on();
+        let busy = self.panel.protection_active(now);
         let m = self.panel.model;
         match edit {
             PanelEdit::SetKeypadLevels { brightness, contrast, buzzer } => {
@@ -2005,7 +2011,7 @@ impl Engine {
     }
 
     fn apply_config(&mut self, mut new: AppConfig, now: Instant) {
-        let busy = self.panel.is_on();
+        let busy = self.panel.protection_active(now);
         if new.model != self.panel.model && busy {
             new.model = self.panel.model;
         }
@@ -2852,11 +2858,21 @@ impl Engine {
 /// Approved remote keypads can enter codes and operate the panel without
 /// sharing the local programmer or another keypad's partially entered code.
 #[derive(Default)]
+enum KeypadPrefix {
+    #[default]
+    None,
+    DscStar,
+    DscNoEntry,
+    VistaHash,
+    VistaVoice,
+}
+
+#[derive(Default)]
 struct KeypadDigits {
     generation: u64,
     at: Option<Instant>,
     digits: String,
-    prefix: bool,
+    prefix: KeypadPrefix,
 }
 
 impl KeypadDigits {
@@ -2867,13 +2883,26 @@ impl KeypadDigits {
         self.at = Some(now);
         let vista = model == Model::Vista20p;
         match key {
-            0..=9 if self.prefix => {
-                self.prefix = false;
-                if vista {
-                    matches!(key, 2 | 3 | 4 | 7).then_some(NetworkAction::Code(String::new(), Some(key)))
-                } else {
-                    (key == 0).then_some(NetworkAction::Quick(Key::Away))
+            0..=9 if matches!(self.prefix, KeypadPrefix::DscStar) => {
+                self.prefix = KeypadPrefix::None;
+                match key {
+                    0 => Some(NetworkAction::QuickArmOrExit),
+                    1 => Some(NetworkAction::ReactivateInterior),
+                    9 => {
+                        self.prefix = KeypadPrefix::DscNoEntry;
+                        None
+                    }
+                    _ => None,
                 }
+            }
+            0..=9 if matches!(self.prefix, KeypadPrefix::VistaHash | KeypadPrefix::VistaVoice) => {
+                let hash = matches!(self.prefix, KeypadPrefix::VistaHash);
+                self.prefix = KeypadPrefix::None;
+                if hash && key == 0 {
+                    self.prefix = KeypadPrefix::VistaVoice;
+                }
+                (hash && matches!(key, 2 | 3 | 4 | 7))
+                    .then_some(NetworkAction::Code(String::new(), Some(key)))
             }
             0..=9 if vista && self.digits.len() == length => {
                 let code = std::mem::take(&mut self.digits);
@@ -2882,24 +2911,33 @@ impl KeypadDigits {
             0..=9 => {
                 self.digits.push(char::from(b'0' + key));
                 if !vista && self.digits.len() >= length {
-                    Some(NetworkAction::Code(std::mem::take(&mut self.digits), None))
+                    let code = std::mem::take(&mut self.digits);
+                    Some(match std::mem::take(&mut self.prefix) {
+                        KeypadPrefix::DscNoEntry => NetworkAction::NoEntry(code),
+                        _ => NetworkAction::Code(code, None),
+                    })
                 } else {
                     None
                 }
             }
             10 | 11 => {
                 self.digits.clear();
-                self.prefix = (key == 10 && !vista) || (key == 11 && vista);
-                (key == 10 && vista).then_some(NetworkAction::Status)
+                let voice = matches!(self.prefix, KeypadPrefix::VistaHash | KeypadPrefix::VistaVoice);
+                self.prefix = match (key, vista) {
+                    (10, false) => KeypadPrefix::DscStar,
+                    (11, true) => KeypadPrefix::VistaHash,
+                    _ => KeypadPrefix::None,
+                };
+                (key == 10 && vista).then_some(if voice { NetworkAction::VoiceStatus } else { NetworkAction::Status })
             }
             17 | 18 if !vista => {
                 self.digits.clear();
-                self.prefix = false;
+                self.prefix = KeypadPrefix::None;
                 Some(NetworkAction::Quick(if key == 17 { Key::Stay } else { Key::Away }))
             }
             15 | 16 | 19..=21 if model == Model::Pc1832 => {
                 self.digits.clear();
-                self.prefix = false;
+                self.prefix = KeypadPrefix::None;
                 let key = match key { 15 => Key::Left, 16 => Key::Right, 19 => Key::Chime, 20 => Key::Reset, _ => Key::Exit };
                 Some(NetworkAction::Shortcut(key))
             }
@@ -3214,5 +3252,58 @@ mod network_tests {
             first.push(14, digit, Model::Vista20p, 4, now);
         }
         assert!(first.push(15, 1, Model::Vista20p, 4, now).is_none(), "reconnecting discards partial commands");
+    }
+
+    #[test]
+    fn dsc_network_no_entry_never_turns_into_a_disarm_command() {
+        let now = Instant::now();
+        for model in [Model::Pc1550, Model::Pc1832] {
+            let mut engine = network_engine(model, now);
+            engine.publish(now, 0);
+            let epoch = engine.lan_epoch;
+            remote(&mut engine, "wall-keypad", epoch, &[10, 9, 1, 2, 3, 4], now);
+            let exit = engine.panel.exit.expect("the keypad starts an exit delay");
+            assert_eq!(exit.how, panel::ArmHow::NoEntry);
+            let armed_at = now + exit.dur + Duration::from_millis(1);
+            engine.panel.tick(armed_at, 0);
+            engine.publish(armed_at, 0);
+            assert!(engine.panel.armed.unwrap().no_entry);
+            let epoch = engine.lan_epoch;
+            remote(&mut engine, "wall-keypad", epoch, &[10, 9, 1, 2, 3, 4], armed_at);
+            assert!(engine.panel.armed.unwrap().no_entry);
+        }
+    }
+
+    #[test]
+    fn vista_network_voice_status_does_not_announce_during_exit() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        engine.panel.vista_voice_on = true;
+        assert!(engine.panel.arm(panel::ArmHow::AwayKey, 2, now));
+        engine.publish(now, 0);
+        engine.panel.out.clear();
+        let epoch = engine.lan_epoch;
+        remote(&mut engine, "wall-keypad", epoch, &[11, 0, 10], now);
+        assert!(engine.panel.vista_status_at.is_none());
+        let ready = now + Duration::from_secs(120);
+        engine.panel.tick(ready, 0);
+        engine.publish(ready, 0);
+        let epoch = engine.lan_epoch;
+        remote(&mut engine, "wall-keypad", epoch, &[11, 0, 10], ready);
+        assert_eq!(engine.panel.vista_status_at, Some(ready));
+    }
+
+    #[test]
+    fn an_alarm_while_disarmed_protects_the_active_panel_configuration() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        engine.panel.trigger(AlarmKind::Fire, 0, true, false, now);
+        assert!(!engine.panel.is_on());
+        assert!(!engine.panel.arm(panel::ArmHow::Quick, 0, now));
+        let mut config = engine.cfg.clone();
+        config.model = Model::Pc1832;
+        engine.apply_config(config, now);
+        assert_eq!(engine.panel.model, Model::Vista20p);
+        assert!(engine.panel.protection_active(now));
     }
 }

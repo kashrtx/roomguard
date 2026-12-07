@@ -18,7 +18,7 @@ final class PanelCore {
     static native boolean changeCode(long panel, String oldCode, String newCode);
     static native void audioRemote(long panel, int model, int level, boolean siren, String audio);
     static native void audioEvent(long panel, String event);
-    static native void siren(long panel, boolean enabled);
+    static native boolean siren(long panel, boolean enabled);
     static native void memoResult(long panel, short[] samples, int rate);
     static native int render(long panel, short[] buffer);
 }

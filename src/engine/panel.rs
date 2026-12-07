@@ -925,8 +925,8 @@ impl Panel {
         if self.model != model {
             return Err("The panel changed. Open the prompt again.");
         }
-        if self.is_on() || self.alarm_sounding(now) {
-            return Err("Disarm the panel before opening Installer.");
+        if self.protection_active(now) {
+            return Err("Disarm or clear the active alarm before opening Installer.");
         }
         if self.lockout_until.is_some_and(|until| now < until) {
             return Err("The keypad is locked. Try again after the lockout ends.");
@@ -1156,6 +1156,10 @@ impl Panel {
                 self.physical_state,
                 Some(AlarmState::Arming | AlarmState::Pending | AlarmState::Triggered | AlarmState::Disarming)
             )
+    }
+
+    pub fn protection_active(&self, now: Instant) -> bool {
+        self.is_on() || self.ha_external_siren.is_some() || self.live_alarms(now).next().is_some()
     }
 
     pub fn set_following_panel(&mut self, following: bool, now: Instant) {
@@ -1738,6 +1742,10 @@ impl Panel {
 
     pub fn arm(&mut self, how: ArmHow, user: u8, now: Instant) -> bool {
         if self.following_panel || self.armed.is_some() || self.exit.is_some() {
+            return false;
+        }
+        if self.ha_external_siren.is_some() || self.live_alarms(now).any(|alarm| alarm.kind != AlarmKind::Duress) {
+            self.error_tone();
             return false;
         }
         if !self.ready() {
@@ -2492,6 +2500,19 @@ impl Panel {
         text.to_string()
     }
 
+    pub(crate) fn quick_arm_or_exit(&mut self, now: Instant) {
+        if self.armed.is_some() {
+            self.quick_exit(now);
+        } else if self.exit.is_none() && self.quick_arm_enabled() {
+            self.arm(ArmHow::Quick, 0, now);
+        } else {
+            self.error_tone();
+            if self.model == Model::Pc1832 {
+                self.temp_at("Function Not", "Available", 2000, now);
+            }
+        }
+    }
+
     pub fn quick_exit(&mut self, now: Instant) {
         if self.armed.is_some() && self.quick_exit_enabled() {
             if let Some(a) = self.armed.as_mut() {
@@ -2584,9 +2605,29 @@ impl Panel {
             super::NetworkAction::Code(code, None) if self.model != Model::Vista20p && matches!(self.kp, KpMode::Normal) => {
                 self.normal_code(&code, now);
             }
-            super::NetworkAction::Quick(key) if self.model != Model::Vista20p && self.quick_arm_enabled() => {
-                let how = if key == Key::Stay { ArmHow::StayKey } else { ArmHow::Quick };
-                self.arm(how, 0, now);
+            super::NetworkAction::NoEntry(code) if self.model != Model::Vista20p && matches!(self.kp, KpMode::Normal) => {
+                if !self.protection_active(now) {
+                    self.code_for(CodeFor::NoEntry, &code, now);
+                } else {
+                    self.error_tone();
+                }
+            }
+            super::NetworkAction::QuickArmOrExit if self.model != Model::Vista20p && matches!(self.kp, KpMode::Normal) => {
+                self.quick_arm_or_exit(now);
+            }
+            super::NetworkAction::ReactivateInterior if self.model != Model::Vista20p && matches!(self.kp, KpMode::Normal) => {
+                if self.armed.is_some() {
+                    self.reactivate_stay(now);
+                } else {
+                    self.error_tone();
+                }
+            }
+            super::NetworkAction::Quick(key) if self.model != Model::Vista20p && self.quick_arm_enabled()
+                && matches!(self.kp, KpMode::Normal) => {
+                let expected = if key == Key::Stay { 3 } else { 4 };
+                if self.model != Model::Pc1832 || self.dsc_function_code(key) == Some(expected) {
+                    self.fn_arm(if key == Key::Stay { ArmHow::StayKey } else { ArmHow::AwayKey }, now);
+                }
             }
             super::NetworkAction::Shortcut(key) if self.model == Model::Pc1832 && matches!(self.kp, KpMode::Normal) => {
                 self.last_key_at = now;
@@ -2602,6 +2643,9 @@ impl Panel {
             }
             super::NetworkAction::Status if self.model == Model::Vista20p && matches!(self.vista_mode, VistaKp::Normal) => {
                 self.press_vista(Key::Star, now);
+            }
+            super::NetworkAction::VoiceStatus if self.model == Model::Vista20p && matches!(self.vista_mode, VistaKp::Normal) => {
+                self.vista_status_key(now);
             }
             _ => {}
         }
@@ -3780,14 +3824,7 @@ impl Panel {
                 self.temp_at("Function Not", "Available", 2000, now);
                 return;
             }
-            if self.armed.is_some() {
-                self.quick_exit(now);
-            } else if self.exit.is_none() && self.quick_arm_enabled() {
-                self.arm(ArmHow::Quick, 0, now);
-            } else {
-                self.error_tone();
-                self.temp_at("Function Not", "Available", 2000, now);
-            }
+            self.quick_arm_or_exit(now);
             return;
         }
         // A held 1 to 5 on the PowerSeries is function key 1 to 5.
@@ -3812,19 +3849,7 @@ impl Panel {
             }
             return;
         }
-        let (fn_idx, default_code) = match key {
-            Key::Stay => (1u8, 3u32),
-            Key::Away => (2, 4),
-            Key::Chime => (3, 6),
-            Key::Reset => (4, 14),
-            Key::Exit => (5, 16),
-            _ => return,
-        };
-        let code = if self.model == Model::Pc1832 {
-            self.ee.entry_or(Model::Pc1832, &format!("000.{}", fn_idx), 0, default_code)
-        } else {
-            default_code
-        };
+        let Some(code) = self.dsc_function_code(key) else { return };
         match code {
             0 => {} // Null function key
             3 => self.fn_arm(ArmHow::StayKey, now),
@@ -3860,6 +3885,22 @@ impl Panel {
             }
             _ => self.error_tone(),
         }
+    }
+
+    fn dsc_function_code(&self, key: Key) -> Option<u32> {
+        let (fn_idx, default_code) = match key {
+            Key::Stay => (1u8, 3u32),
+            Key::Away => (2, 4),
+            Key::Chime => (3, 6),
+            Key::Reset => (4, 14),
+            Key::Exit => (5, 16),
+            _ => return None,
+        };
+        Some(if self.model == Model::Pc1832 {
+            self.ee.entry_or(Model::Pc1832, &format!("000.{}", fn_idx), 0, default_code)
+        } else {
+            default_code
+        })
     }
 
     fn fn_arm(&mut self, how: ArmHow, now: Instant) {

@@ -153,7 +153,7 @@ Connect a real physical alarm panel to Home Assistant through a compatible bridg
 
 ## Experimental builds
 
-The experimental branch publishes prereleases via GitHub Actions. Download the asset marked **experimental** for your platform. Experimental builds use their own data directory and check only experimental prereleases under **Settings → Updates**. Stable builds check stable releases.
+The experimental branch publishes prereleases via GitHub Actions. Download the asset marked **experimental** for your platform. Experimental builds use their own data directory and check experimental releases under **Settings → Updates**. Tagged beta builds can receive newer betas or move to a stable release. Stable builds check stable releases.
 
 ## Where Your Data Lives
 

@@ -3730,7 +3730,7 @@ dependencies = [
 
 [[package]]
 name = "roomguard"
-version = "2.4.0-beta.5"
+version = "2.4.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -3747,6 +3747,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "self-replace",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

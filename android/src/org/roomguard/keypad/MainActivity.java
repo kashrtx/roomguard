@@ -460,8 +460,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         } else if (local) {
             long source = practice.handle();
             audio.source(source);
-            PanelCore.siren(source, siren);
-            audio.wake();
+            if (PanelCore.siren(source, siren)) audio.wake();
             if (saveAt != 0 && SystemClock.elapsedRealtime() >= saveAt) {
                 saveAt = 0;
                 practice.save();
@@ -609,6 +608,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         form.addView(action(lan.paired() ? "Pair with another host" : "Join a RoomGuard host", () -> { dialog.dismiss(); join(); }));
         if (practiceMode && lan.paired()) {
             form.addView(action("Return to host keypad", () -> {
+                if (!canLeavePractice()) return;
                 practiceMode = false;
                 lan.start();
                 dialog.dismiss();
@@ -702,7 +702,14 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         return wall.blackSeconds() == 15 ? "15 seconds" : wall.blackSeconds() == 300 ? "5 minutes" : "2 minutes";
     }
 
+    private boolean canLeavePractice() {
+        if (usesHost() || !practice.active()) return true;
+        error("Disarm or clear the active practice alarm before switching to a host.");
+        return false;
+    }
+
     private void join() {
+        if (!canLeavePractice()) return;
         LinearLayout form = form();
         EditText address = field("Host IPv4 address", "", 15, false);
         EditText name = field("Name for this device", preferences.getString("deviceName", "Android keypad"), 40, false);
