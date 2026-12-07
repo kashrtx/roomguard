@@ -1,0 +1,75 @@
+name: Verify and publish RoomGuard 2.4.1
+
+on:
+  push:
+    branches: ['release-check/2.4.1']
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  RELEASE_RUN: '47736119750'
+  RELEASE_TAG: v2.4.1
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Verify the original build results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expected=$(git rev-list -n 1 "$RELEASE_TAG")
+          test "$(gh run view "$RELEASE_RUN" --json headSha --jq .headSha)" = "$expected"
+          gh run view "$RELEASE_RUN" --json jobs | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] as $passed |
+            (["Build Windows","Build macOS","Build Linux","Build and exercise Android keypad"] - $passed) == []'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: roomguard-*
+          merge-multiple: true
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Prepare the emulator and desktop host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xclip xdotool tesseract-ocr imagemagick python3-pil libasound2t64 libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libx11-xcb1
+          chmod +x dist/roomguard-linux-x86_64
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 android/smoke-lan.py "$PWD/dist/roomguard-android.apk" "$PWD/dist/roomguard-linux-x86_64"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-connection-check
+          path: qa-results/
+          if-no-files-found: ignore
+      - name: Publish the verified stable packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/release_notes.py "${RELEASE_TAG#v}" > "$RUNNER_TEMP/notes.md"
+          assets=(dist/roomguard-android.apk dist/roomguard-linux-x86_64 dist/roomguard-macos-universal.dmg dist/roomguard-windows-x86_64.exe)
+          for file in "${assets[@]}"; do
+            test -s "$file"
+          done
+          gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --draft --title "RoomGuard $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release edit "$RELEASE_TAG" --draft=false --latest
