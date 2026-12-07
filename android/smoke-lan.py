@@ -90,6 +90,9 @@ def find(label, substring=False):
     try:
         return wait_for(find_enabled_control,40)
     except AssertionError as error:
+        controls = [node.get('text') or node.get('content-desc') for node in elements()
+                    if node.get('text') or node.get('content-desc')]
+        print('Visible Android controls:', [re.sub(r'\b\d{6}\b', '<pairing code>', label) for label in controls], flush=True)
         raise AssertionError('Missing Android control or state: ' + label) from error
 
 
@@ -118,13 +121,18 @@ def tap_scrolling(label):
     raise AssertionError('Missing scrollable control: ' + label)
 
 
-def type_text(label, content):
-    tap(label)
-    adb('shell','input','text',content)
+def dismiss_keyboard():
     time.sleep(.25)
     keyboard = adb('shell','dumpsys','input_method')
     if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
         adb('shell','input','keyevent','4')
+        time.sleep(.4)
+
+
+def type_text(label, content):
+    tap_scrolling(label)
+    adb('shell','input','text',content)
+    dismiss_keyboard()
 
 
 def keys(labels):
@@ -243,9 +251,7 @@ def check_home_assistant():
             type_text('Long-lived access token', token)
             tap_scrolling('Home Assistant alarm PIN (optional)')
             adb('shell', 'input', 'text', '9876')
-            keyboard = adb('shell', 'dumpsys', 'input_method')
-            if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
-                adb('shell', 'input', 'keyevent', '4')
+            dismiss_keyboard()
             tap('Connect')
             find('Choose an alarm panel under Home Assistant.', substring=True)
             tap_scrolling('Choose alarm panel')
@@ -322,6 +328,7 @@ try:
         address = next(node for node in elements() if node.get('class') == 'android.widget.EditText')
         if address.get('text') != '10.0.2.2':
             adb('shell', 'input', 'text', '10.0.2.2')
+        dismiss_keyboard()
         find('10.0.2.2')
     wrong = '000001' if code == '000000' else '000000'
     type_text('Six-digit pairing code', wrong)
@@ -333,9 +340,7 @@ try:
     adb('shell', 'input', 'tap', str(x), str(y))
     adb('shell', 'input', 'keyevent', '123', *(['67'] * 6))
     adb('shell', 'input', 'text', code)
-    keyboard = adb('shell', 'dumpsys', 'input_method')
-    if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
-        adb('shell', 'input', 'keyevent', '4')
+    dismiss_keyboard()
     tap('Request approval')
     print('Submitted the six-digit code to the desktop.',flush=True)
     button = wait_for(approval_button)
