@@ -4,6 +4,7 @@ on:
     branches: ['qa/android-home-direct']
 permissions:
   contents: read
+  actions: read
 jobs:
   direct:
     runs-on: ubuntu-latest
@@ -29,10 +30,17 @@ jobs:
           export ROOMGUARD_ANDROID_KEYSTORE="$RUNNER_TEMP/signing/qa.p12"
           export ROOMGUARD_ANDROID_PASS_FILE="$RUNNER_TEMP/signing/password"
           android/build-apk.sh "$RUNNER_TEMP/roomguard-direct-qa.apk"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: '47736119750'
+          github-token: ${{ github.token }}
+          name: roomguard-linux-x86_64
+          path: linux-release
       - name: Enable the emulator
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pil
+          sudo apt-get install -y xvfb xauth xclip xdotool tesseract-ocr imagemagick python3-pil libasound2t64 libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libx11-xcb1
+          chmod +x linux-release/roomguard-linux-x86_64
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -43,4 +51,4 @@ jobs:
           target: google_apis
           profile: pixel_2
           disable-animations: true
-          script: /usr/bin/python3 android/smoke-lan.py "$RUNNER_TEMP/roomguard-direct-qa.apk" --home-only
+          script: xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 android/smoke-lan.py "$RUNNER_TEMP/roomguard-direct-qa.apk" "$PWD/linux-release/roomguard-linux-x86_64"
