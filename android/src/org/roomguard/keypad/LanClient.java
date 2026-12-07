@@ -105,7 +105,14 @@ final class LanClient {
     synchronized void stop() {
         generation.incrementAndGet();
         Socket old = socket;
-        if (old != null) try { old.close(); } catch (IOException ignored) { }
+        socket = null;
+        if (old != null) {
+            // A TLS close may write close_notify and must run off the UI thread.
+            // Closing independently also unblocks a worker waiting for a reply.
+            new Thread(() -> {
+                try { old.close(); } catch (IOException ignored) { }
+            }, "roomguard-lan-close").start();
+        }
         keys.clear();
         State previous = state;
         if (previous != null) state = new State(previous.panel, -10000, -1);
