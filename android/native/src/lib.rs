@@ -3,6 +3,7 @@
 
 mod audio;
 mod engine;
+mod ha;
 #[path = "../../../src/panel_util.rs"]
 mod panel_util;
 
@@ -22,7 +23,8 @@ use jni::{JNIEnv, objects::{JClass, JObject, JShortArray, JString}, sys::{jboole
 use serde_json::{json, Value};
 
 use audio::{AudioCmd, BellPattern, KeypadCue, Pattern, synth::Synth};
-use engine::{panel::{Out, Panel, PanelSave}, types::{Key, Led, Model, SirenModel, master_slot, voice_for}};
+use engine::{panel::{HaPanelCmd, Out, Panel, PanelSave}, types::{ArmMode, Key, Led, Model, SirenModel, master_slot, voice_for}};
+use home_assistant::{AlarmState, PanelLink};
 
 const RATE: usize = 48000;
 
@@ -92,6 +94,7 @@ impl State {
         let now = Instant::now();
         let wall = util::now_ms();
         self.panel.tick(now, wall);
+        let mut home_commands = Vec::new();
         for effect in std::mem::take(&mut self.panel.out) {
             match effect {
                 Out::Audio(cmd) => self.play(cmd),
@@ -103,6 +106,12 @@ impl State {
                 Out::Memo(audio::memo::Command::Cancel) => {
                     self.memo = None;
                     self.memo_action = Some("cancel");
+                }
+                Out::HaPanelCmd(HaPanelCmd::Disarm { code }) =>
+                    home_commands.push(json!({"service":"alarm_disarm", "code":code})),
+                Out::HaPanelCmd(HaPanelCmd::Arm { mode, night, no_entry, code }) => {
+                    let service = if night { "alarm_arm_night" } else if mode == ArmMode::Stay { "alarm_arm_home" } else { "alarm_arm_away" };
+                    home_commands.push(json!({"service":service, "code":code, "unsupported":no_entry && !night}));
                 }
                 _ => {}
             }
@@ -145,9 +154,57 @@ impl State {
             "all_on": panel.all_on(now), "backlight": backlight, "contrast": panel.contrast as f32 / 9.0,
             "remaining_ms": deadline.map(|end| end.saturating_duration_since(now).as_millis() as u64),
             "zones": panel.zone_views(), "hint": panel.hint(), "memo_action": self.memo_action.take(),
+            "home_commands": home_commands,
             "hold": panel.hold_progress(now).map(|(key, fraction)| (key_number(key), fraction))
         })
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_roomguard_keypad_PanelCore_startHome(mut env: JNIEnv, _: JClass, url: JString, token: JString) -> jlong {
+    let link = ha::Link::start(read(&mut env, &url), read(&mut env, &token));
+    Box::into_raw(Box::new(link)) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_roomguard_keypad_PanelCore_stopHome(_: JNIEnv, _: JClass, handle: jlong) {
+    unsafe { drop(Box::from_raw(handle as *mut ha::Link)) };
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_roomguard_keypad_PanelCore_homeSnapshot(mut env: JNIEnv, _: JClass, handle: jlong,
+    revision: jlong, selected: JString, sensors: JString, inventory: jboolean) -> jstring {
+    let link = unsafe { &*(handle as *const ha::Link) };
+    let selected = read(&mut env, &selected);
+    let sensors = read(&mut env, &sensors);
+    let value = link.snapshot(revision as u64, inventory != 0, &selected, &sensors)
+        .map(|v| v.to_string()).unwrap_or_default();
+    string(&env, value)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_roomguard_keypad_PanelCore_homeCommand(mut env: JNIEnv, _: JClass, handle: jlong,
+    entity: JString, service: JString, code: JString) -> jboolean {
+    let link = unsafe { &*(handle as *const ha::Link) };
+    u8::from(link.command(read(&mut env, &entity), read(&mut env, &service), read(&mut env, &code)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_roomguard_keypad_PanelCore_applyHome(mut env: JNIEnv, _: JClass, handle: jlong,
+    online: jboolean, controls: jboolean, declined: jboolean, update: JString) {
+    let now = Instant::now();
+    let mut state = state(handle);
+    let panel = &mut state.panel;
+    let remote: Value = parsed(&mut env, &update).unwrap_or_default();
+    panel.set_panel_link(if controls != 0 { PanelLink::TwoWay } else { PanelLink::FollowOnly }, now);
+    panel.ha_zone_mirror_only = true;
+    if declined != 0 {
+        panel.ha_outbound_until = None;
+        panel.ha_expect = None;
+    }
+    let alarm = (online != 0).then(|| remote["state"].as_str().and_then(AlarmState::parse)).flatten();
+    let next = remote["next_state"].as_str().and_then(AlarmState::parse);
+    panel.sync_physical_panel_meta(alarm, next, remote["delay"].as_u64(), remote["elapsed"].as_u64(), online != 0, now);
 }
 
 fn model(value: i32) -> Model {

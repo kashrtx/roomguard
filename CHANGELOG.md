@@ -3,7 +3,7 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
-## [2.4.0] - 2026-12-06
+## [2.4.1] - 2026-12-06
 
 ### Network keypads
 
@@ -13,6 +13,7 @@ each version onto its GitHub release page.
 
 ### Android wall keypad
 
+- Connect the Android keypad directly to Home Assistant without a RoomGuard desktop. Choose an existing alarm panel and the sensors you want to see. Enable keypad control if you want to arm and disarm the linked Home Assistant panel.
 - Choose from the three desktop keypad faces. Android practice mode runs the desktop panel and audio engine. A paired device uses the host's selected panel. External siren playback is off by default on Android, with keypad sounds still enabled.
 - Wall Keypad mode hides the controls, uses a black background, and supports Day, Night, and Auto lighting. The keypad can shift slightly while idle, dim, and go black while network sync and audio continue. Hold the display or press Back to reveal controls. The first tap on the black screen wakes it.
 
@@ -22,7 +23,7 @@ each version onto its GitHub release page.
 - Camera preview and tracking now share the same frame. RoomGuard handles padded grayscale and color rows correctly. The Android audio worker stays asleep while the panel is quiet.
 - The desktop updater separates stable, beta, and experimental builds. It checks release file sizes and verifies GitHub's SHA-256 checksum when available before installing a download.
 
-Update the desktop host and the Android keypad to get all fixes. Existing pairings can reconnect. On Android, install the signed APK over your current RoomGuard build. [Network and wall keypad setup](https://github.com/kashrtx/roomguard/blob/v2.4.0/docs/NETWORK_KEYPADS.md)
+Update the desktop host and the Android keypad to get all fixes. Existing pairings can reconnect. On Android, install the signed APK over your current RoomGuard build. [Network and wall keypad setup](https://github.com/kashrtx/roomguard/blob/v2.4.1/docs/NETWORK_KEYPADS.md)
 
 ## [2.4.0-beta.5] - 2026-12-05
 

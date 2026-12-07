@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Exercise the installed signed APK against the actual Linux release binary."""
+import base64
 import csv
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import socketserver
+import struct
 import subprocess
 import time
+import threading
 import sys
 import xml.etree.ElementTree as ET
 
@@ -159,6 +164,115 @@ def desk_ready():
     return search.returncode == 0
 
 
+def check_home_assistant():
+    alarm = 'alarm_control_panel.test_alarm'
+    sensor = 'binary_sensor.test_contact'
+    commands = []
+    errors = []
+    token = 'fixture-access-token'
+
+    class HomeSocket(socketserver.StreamRequestHandler):
+        def handle(self):
+            try:
+                self.connection.settimeout(160)
+                headers = {}
+                assert self.rfile.readline().startswith(b'GET /api/websocket ')
+                while (line := self.rfile.readline().strip()):
+                    name, value = line.split(b':', 1)
+                    headers[name.lower()] = value.strip()
+                accept = base64.b64encode(hashlib.sha1(headers[b'sec-websocket-key']
+                    + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest()).decode('ascii')
+                self.wfile.write(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
+                    f'Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+
+                def send(value):
+                    data = json.dumps(value).encode('utf-8')
+                    header = bytes((0x81, len(data))) if len(data) < 126 else b'\x81\x7e' + struct.pack('!H', len(data))
+                    self.wfile.write(header + data)
+
+                def receive():
+                    header = self.rfile.read(2)
+                    if len(header) != 2 or header[0] & 15 == 8:
+                        raise EOFError
+                    size = header[1] & 127
+                    assert header[1] & 128 and size < 127
+                    if size == 126:
+                        size = struct.unpack('!H', self.rfile.read(2))[0]
+                    assert size <= 8192
+                    mask = self.rfile.read(4)
+                    data = self.rfile.read(size)
+                    return json.loads(bytes(value ^ mask[i % 4] for i, value in enumerate(data)))
+
+                send({'type': 'auth_required'})
+                assert receive()['access_token'] == token
+                send({'type': 'auth_ok'})
+                while True:
+                    message = receive()
+                    kind = message['type']
+                    if kind == 'ping':
+                        send({'id': message['id'], 'type': 'pong'})
+                        continue
+                    states = [
+                        {'entity_id': alarm, 'state': 'disarmed', 'attributes': {'friendly_name': 'Test Direct Alarm'}},
+                        {'entity_id': sensor, 'state': 'on', 'attributes': {'friendly_name': 'Test Front Door', 'device_class': 'door'}},
+                    ]
+                    send({'id': message['id'], 'type': 'result', 'success': True,
+                          'result': states if kind == 'get_states' else None})
+                    if kind == 'call_service':
+                        assert message['target']['entity_id'] == alarm and message['service_data']['code'] == '9876'
+                        service = message['service']
+                        commands.append(service)
+                        state = 'armed_away' if service == 'alarm_arm_away' else 'disarmed'
+                        send({'id': 1, 'type': 'event', 'event': {'data': {
+                            'entity_id': alarm, 'new_state': {'state': state}
+                        }}})
+            except (EOFError, BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as failure:
+                errors.append(failure)
+
+    with socketserver.ThreadingTCPServer(('127.0.0.1', 0), HomeSocket) as server:
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            tap('Settings')
+            tap_scrolling('Home Assistant')
+            tap_scrolling('Connect Home Assistant')
+            type_text('Server URL, e.g. http://homeassistant.local:8123', f'http://10.0.2.2:{server.server_address[1]}')
+            type_text('Long-lived access token', token)
+            tap_scrolling('Home Assistant alarm PIN (optional)')
+            adb('shell', 'input', 'text', '9876')
+            keyboard = adb('shell', 'dumpsys', 'input_method')
+            if b'mInputShown=true' in keyboard or b'mShowRequested=true' in keyboard:
+                adb('shell', 'input', 'keyevent', '4')
+            tap('Connect')
+            find('Choose an alarm panel under Home Assistant.', substring=True)
+            tap_scrolling('Choose alarm panel')
+            x, y = position(find('Test Direct Alarm', substring=True))
+            adb('shell', 'input', 'tap', str(x), str(y))
+            tap_scrolling('Allow arm and disarm from this keypad')
+            tap_scrolling('Choose sensors to display')
+            x, y = position(find('Test Front Door', substring=True))
+            adb('shell', 'input', 'tap', str(x), str(y))
+            tap('Save')
+            tap('Done')
+            find('RoomGuard · Home Assistant')
+            tap('Zones')
+            find('Test Front Door')
+            find('Open')
+            tap('Close')
+            keys(('1 Off', '2 Away', '3 Stay', '4 Max', '2 Away'))
+            wait_for(lambda: commands == ['alarm_arm_away'], 12)
+            find('Armed away', substring=True)
+            keys(('1 Off', '2 Away', '3 Stay', '4 Max', '1 Off'))
+            wait_for(lambda: commands == ['alarm_arm_away', 'alarm_disarm'], 12)
+            assert not errors, errors
+            print('Android connected straight to Home Assistant, displayed a sensor, and armed and disarmed the chosen alarm.', flush=True)
+        finally:
+            server.shutdown()
+
+
 host = desktop()
 try:
     wait_for(discover)
@@ -203,9 +317,15 @@ try:
         print('Android found the desktop host through discovery.', flush=True)
     else:
         assert entered_address in ('', 'Host IPv4 address'), 'Unexpected host selected: ' + str(entered_address)
-        type_text('Host IPv4 address', '10.0.2.2')
+        x, y = position(ready_address)
+        adb('shell', 'input', 'tap', str(x), str(y))
+        address = next(node for node in elements() if node.get('class') == 'android.widget.EditText')
+        if address.get('text') != '10.0.2.2':
+            adb('shell', 'input', 'text', '10.0.2.2')
+        find('10.0.2.2')
     wrong = '000001' if code == '000000' else '000000'
     type_text('Six-digit pairing code', wrong)
+    find(wrong)
     tap('Request approval')
     find('That pairing code is incorrect.')
     field = next(node for node in elements() if node.get('class') == 'android.widget.EditText' and node.get('text') == wrong)
@@ -257,6 +377,8 @@ try:
     find('Ready to arm',substring=True)
     print('Android reconnected with the same approved credential after the desktop host restarted.',flush=True)
     (results/'connected.png').write_bytes(adb('exec-out','screencap','-p'))
+    check_home_assistant()
+    (results/'home-assistant.png').write_bytes(adb('exec-out','screencap','-p'))
 except BaseException:
     try:
         (results/'android-failure.png').write_bytes(adb('exec-out','screencap','-p'))

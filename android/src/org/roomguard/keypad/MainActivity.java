@@ -43,7 +43,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private static final int WHITE = 0xfff4f5f0, BACK = 0xff202526, GREEN = 0xffa8deb5, AMBER = 0xffffc579;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences preferences;
-    private LocalPanel practice;
+    private LocalPanel practice, homePanel;
+    private HomeClient home;
+    private boolean homeMode;
     private LanClient lan;
     private PanelAudio audio;
     private MemoCapture memo;
@@ -61,7 +63,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private final Button[] selectors = new Button[3];
     private final String[] models = {"Pc1550", "Pc1832", "Vista20p"};
     private Typeface regular, semibold;
-    private TextView pairingNotice;
+    private TextView pairingNotice, homeNotice;
     private Runnable joinScan;
     private String lastPairingMessage;
     private JSONObject display = new JSONObject();
@@ -90,6 +92,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         coverOpen = preferences.getBoolean("coverOpen", true);
         fullCover = preferences.getBoolean("fullCover", false);
         practice = new LocalPanel(preferences);
+        homePanel = new LocalPanel(getSharedPreferences("home-keypad", MODE_PRIVATE));
+        home = new HomeClient(preferences);
+        homeMode = preferences.getBoolean("homeMode", false) && home.configured();
         lan = new LanClient(preferences, ui, this);
         audio = new PanelAudio();
         remoteAudio = PanelCore.create(2, "", "[]");
@@ -103,7 +108,8 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         wall.interact();
         wall.refreshSensor(true);
         immersive();
-        if (!practiceMode) lan.start();
+        if (homeMode) home.start();
+        else if (!practiceMode) lan.start();
         if (joinScan != null) ui.post(joinScan);
         paint();
     }
@@ -116,12 +122,15 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         ui.removeCallbacks(clock);
         refreshQueued = false;
         lan.stop();
+        home.stop();
         memo.cancel();
         if (memoPanel != 0) finishMemo(null, 0);
         audio.source(0);
         keypad.cancel();
         practice.resetInput();
         practice.save();
+        homePanel.resetInput();
+        homePanel.save();
         audioStamp = "";
         audioEvent = -1;
         held = -1;
@@ -133,6 +142,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         audio.close();
         PanelCore.destroy(remoteAudio);
         practice.close();
+        homePanel.close();
         super.onDestroy();
     }
     @Override public void onConfigurationChanged(Configuration config) {
@@ -327,7 +337,21 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         paint();
     }
 
-    private boolean usesHost() { return lan.paired() && !practiceMode; }
+    private boolean usesHost() { return !homeMode && lan.paired() && !practiceMode; }
+    private LocalPanel localPanel() { return homeMode ? homePanel : practice; }
+
+    private void activateHome() {
+        lan.stop();
+        homeMode = true;
+        preferences.edit().putBoolean("homeMode", true).apply();
+        paint();
+    }
+
+    private void leaveHome() {
+        home.stop();
+        homeMode = false;
+        preferences.edit().putBoolean("homeMode", false).apply();
+    }
 
     private void selectModel(String model) {
         wall.hideMenu();
@@ -353,7 +377,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             memo.cancel();
             finishMemo(null, 0);
         }
-        if (!practice.select(model)) {
+        if (!localPanel().select(model)) {
             error("Disarm before switching keypad models.");
             return;
         }
@@ -364,8 +388,12 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         if (!resumed || lan.pairing()) return;
         wall.interact();
         if (!usesHost()) {
-            if (canceled) practice.resetInput();
-            else practice.key(value, pressed);
+            if (homeMode && (!home.ready() || !home.controls() || value >= 12 && value <= 14)) {
+                if (pressed) Toast.makeText(this, home.ready() ? "Use Home Assistant for this action" : home.message(), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (canceled) localPanel().resetInput();
+            else localPanel().key(value, pressed);
             if (!pressed) saveAt = SystemClock.elapsedRealtime() + 700;
         } else if (pressed) {
             if (held >= 0) return;
@@ -397,10 +425,27 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         boolean local = !paired && !lan.pairing();
         long deadline = -1;
         if (local) {
-            display = practice.snapshot();
+            if (homeMode) {
+                home.refresh();
+                home.apply(homePanel.handle());
+            }
+            display = localPanel().snapshot();
             handleMemo(display.optString("memo_action", ""));
-            deadline = practice.deadline(display);
-            set(status, "RoomGuard · Practice");
+            deadline = localPanel().deadline(display);
+            if (homeMode) {
+                JSONArray requests = display.optJSONArray("home_commands");
+                if (requests != null) for (int i = 0; i < requests.length(); i++) {
+                    JSONObject request = requests.optJSONObject(i);
+                    if (request != null && !home.command(request)) {
+                        Toast.makeText(this, "Home Assistant did not accept the command", Toast.LENGTH_SHORT).show();
+                    }
+                }
+                try { display.put("zones", home.zones()); } catch (Exception ignored) { }
+                set(status, home.ready() ? "RoomGuard · Home Assistant" : home.online() ? "Home Assistant · Choose panel" : "Home Assistant · Offline");
+                if (homeNotice != null) set(homeNotice, home.message());
+            } else {
+                set(status, "RoomGuard · Practice");
+            }
         } else if (state != null && paired) {
             display = state.panel;
             if (fresh) deadline = state.deadline;
@@ -409,7 +454,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             display = new JSONObject();
             set(status, lan.pairing() ? "Pairing…" : "Connecting…");
         }
-        shownModel = display.optString("model", practice.model());
+        shownModel = display.optString("model", localPanel().model());
         paintWall(local || fresh);
         if (!black) {
             keypad.layoutFor(shownModel, coverOpen, fullCover, wall.enabled(), wallDark, wall.shift());
@@ -432,6 +477,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         if (deadline >= 0 && (display.optString("status").equals("Entry") || display.optString("status").equals("Exit")))
             detail += " · " + Math.max(0, (deadline - SystemClock.elapsedRealtime() + 999) / 1000) + " s";
         if (paired && !fresh && state != null) detail = "Host offline · Last known status · " + detail;
+        if (homeMode && (!home.ready() || !home.message().equals("Home Assistant connected."))) detail = home.message();
         set(footer, detail);
         boolean siren = preferences.getBoolean("siren", false);
         if (fresh) {
@@ -458,12 +504,12 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             }
             if (audioEvent < 0) audioEvent = 0;
         } else if (local) {
-            long source = practice.handle();
+            long source = localPanel().handle();
             audio.source(source);
             if (PanelCore.siren(source, siren)) audio.wake();
             if (saveAt != 0 && SystemClock.elapsedRealtime() >= saveAt) {
                 saveAt = 0;
-                practice.save();
+                localPanel().save();
             }
         } else {
             audio.source(0);
@@ -484,7 +530,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     private void handleMemo(String command) {
         if (command.equals("record") && memoPanel == 0) {
-            memoPanel = practice.handle();
+            memoPanel = localPanel().handle();
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 memo.start();
             } else {
@@ -522,7 +568,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         drawer.setPadding(dp(18), dp(10), dp(16), dp(12));
         drawer.setClickable(true);
         LinearLayout title = row();
-        title.addView(text(usesHost() ? "Host zones" : "Practice zones", 20, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
+        title.addView(text(homeMode ? "Home Assistant sensors" : usesHost() ? "Host zones" : "Practice zones", 20, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
         title.addView(action("Close", this::closeZones));
         drawer.addView(title, new LinearLayout.LayoutParams(-1, -2));
         drawerRows = vertical();
@@ -552,7 +598,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         zoneSignature = signature;
         drawerRows.removeAllViews();
         if (zones == null || zones.length() == 0) {
-            drawerRows.addView(text("Waiting for zone status.", 15, AMBER));
+            drawerRows.addView(text(homeMode ? "Select sensors in Home Assistant settings." : "Waiting for zone status.", 15, AMBER));
             return;
         }
         for (int i = 0; i < zones.length(); i++) {
@@ -565,9 +611,14 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             boolean open = z.optBoolean("open");
             String state = z.optBoolean("alarm") ? "Alarm" : fault ? "Trouble" : z.optBoolean("bypassed")
                 ? "Bypassed" : open ? "Open" : "Closed";
-            String description = String.format(Locale.ROOT, "%02d  %s", z.optInt("num"), z.optString("label"));
+            if (z.optBoolean("sensor") && !fault) {
+                String kind = z.optString("device_class");
+                if (!(kind.equals("door") || kind.equals("window") || kind.equals("opening") || kind.equals("garage_door")))
+                    state = open ? "Active" : "Clear";
+            }
+            String description = homeMode ? z.optString("label") : String.format(Locale.ROOT, "%02d  %s", z.optInt("num"), z.optString("label"));
             row.addView(text(description, 16, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
-            if (usesHost()) row.addView(text(state, 14, state.equals("Closed") ? GREEN : AMBER));
+            if (usesHost() || homeMode) row.addView(text(state, 14, state.equals("Closed") || state.equals("Clear") ? GREEN : AMBER));
             else row.addView(action(state, () -> { practice.toggle(index); paint(); }));
             drawerRows.addView(row, new LinearLayout.LayoutParams(-1, -2));
         }
@@ -575,7 +626,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     private void settings() {
         LinearLayout form = form();
-        form.addView(text(usesHost() ? "Sensors and programming are managed on your RoomGuard host." :
+        form.addView(text(homeMode ? "Home Assistant supplies the alarm state and sensor readings." : usesHost() ? "Sensors and programming are managed on your RoomGuard host." :
             "Practice mode uses simulated zones and the desktop panel engine.", 14, 0xff39444a));
         CheckBox siren = new CheckBox(this);
         siren.setText("Play siren on this device");
@@ -605,10 +656,12 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         form.addView(instructions);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Keypad settings").setView(scroll(form))
             .setPositiveButton("Done", null).create();
+        form.addView(action("Home Assistant", () -> { dialog.dismiss(); homeSettings(); }));
         form.addView(action(lan.paired() ? "Pair with another host" : "Join a RoomGuard host", () -> { dialog.dismiss(); join(); }));
-        if (practiceMode && lan.paired()) {
+        if ((practiceMode || homeMode) && lan.paired()) {
             form.addView(action("Return to host keypad", () -> {
                 if (!canLeavePractice()) return;
+                leaveHome();
                 practiceMode = false;
                 lan.start();
                 dialog.dismiss();
@@ -620,10 +673,158 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 .setMessage("You can pair again with a new link code.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, w) -> { dialog.dismiss(); lan.forget(); paint(); }).create())));
         }
-        if (!usesHost() && !practice.active()) {
+        if (!homeMode && !usesHost() && !practice.active()) {
             form.addView(action("Configure practice zones and master code", () -> { dialog.dismiss(); configurePractice(); }));
         }
         showDialog(dialog);
+    }
+
+    private void homeSettings() {
+        home.refresh();
+        LinearLayout form = form();
+        TextView notice = text(home.message(), 15, 0xff39444a);
+        homeNotice = notice;
+        form.addView(notice);
+        if (home.configured() && !homeMode) {
+            form.addView(action("Use Home Assistant keypad", () -> {
+                if (!canLeavePractice()) return;
+                dismissTopDialog();
+                home.start();
+                activateHome();
+                homeSettings();
+            }));
+        }
+        form.addView(action(home.configured() ? "Edit server and credentials" : "Connect Home Assistant", () -> {
+            if (!canLeavePractice()) return;
+            dismissTopDialog();
+            homeConnectionForm();
+        }));
+        if (homeMode) {
+            form.addView(action("Choose alarm panel", () -> pickHomeEntities(true)));
+            form.addView(action("Choose sensors to display", () -> pickHomeEntities(false)));
+            CheckBox controls = new CheckBox(this);
+            controls.setText("Allow arm and disarm from this keypad");
+            controls.setChecked(home.controls());
+            controls.setEnabled(home.ready());
+            controls.setOnCheckedChangeListener((view, enabled) -> {
+                home.controls(enabled);
+                paint();
+            });
+            form.addView(controls);
+            form.addView(action("Change keypad access code", () -> {
+                if (homePanel.active()) {
+                    error("Disarm the alarm panel before changing its keypad code.");
+                    return;
+                }
+                EditText oldCode = field("Current RoomGuard code", "", 6, true);
+                EditText newCode = field("New RoomGuard code", "", 6, true);
+                LinearLayout fields = form();
+                fields.addView(oldCode);
+                fields.addView(newCode);
+                showDialog(new AlertDialog.Builder(this).setTitle("Keypad access code").setView(fields)
+                    .setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> {
+                        try { homePanel.changeCode(oldCode.getText().toString(), newCode.getText().toString()); }
+                        catch (Exception failure) { error(failure.getMessage()); }
+                    }).create());
+            }));
+            form.addView(text("RoomGuard checks the keypad code first. Use the alarm PIN field if Home Assistant requires a different code.", 14, 0xff39444a));
+            form.addView(action("Use practice keypad", () -> {
+                if (!canLeavePractice()) return;
+                dismissTopDialog();
+                leaveHome();
+                practiceMode = true;
+                paint();
+            }));
+        }
+        if (home.configured()) form.addView(action("Forget Home Assistant", () -> {
+            if (!canLeavePractice()) return;
+            showDialog(new AlertDialog.Builder(this).setTitle("Forget Home Assistant?")
+                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, w) -> {
+                    if (!canLeavePractice()) return;
+                    dismissTopDialog();
+                    leaveHome();
+                    home.forget();
+                    practiceMode = true;
+                    paint();
+                }).create());
+        }));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Home Assistant").setView(scroll(form)).setPositiveButton("Done", null).create();
+        dialog.setOnDismissListener(v -> { if (homeNotice == notice) homeNotice = null; });
+        showDialog(dialog);
+    }
+
+    private void dismissTopDialog() {
+        pruneDialogs();
+        if (!dialogs.isEmpty()) dialogs.get(dialogs.size() - 1).dismiss();
+    }
+
+    private void homeConnectionForm() {
+        LinearLayout form = form();
+        EditText address = field("Server URL, e.g. http://homeassistant.local:8123", home.address(), 240, false);
+        EditText token = field(home.configured() ? "Access token (blank keeps saved token)" : "Long-lived access token", "", 4096, true);
+        EditText pin = field("Home Assistant alarm PIN (optional)", "", 64, true);
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        token.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        form.addView(text("Create an access token in your Home Assistant profile. Local HTTP addresses send this token over your local network. Use HTTPS on other networks.", 14, 0xff39444a));
+        form.addView(address);
+        form.addView(token);
+        form.addView(pin);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Connect Home Assistant").setView(scroll(form))
+            .setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create();
+        showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                home.configure(address.getText().toString(), token.getText().toString(), pin.getText().toString());
+                dialog.dismiss();
+                activateHome();
+                homeSettings();
+            } catch (Exception failure) {
+                error(failure instanceof IllegalArgumentException ? failure.getMessage() : "Could not save the Home Assistant connection.");
+            }
+        });
+    }
+
+    private void pickHomeEntities(boolean alarm) {
+        home.refresh();
+        JSONArray entities = home.inventory();
+        List<String> labels = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        String domain = alarm ? "alarm_control_panel." : "binary_sensor.";
+        for (int i = 0; i < entities.length(); i++) {
+            JSONObject item = entities.optJSONObject(i);
+            if (item == null || !item.optString("id").startsWith(domain)) continue;
+            ids.add(item.optString("id"));
+            labels.add(item.optString("label") + "\n" + item.optString("id"));
+        }
+        if (ids.isEmpty()) {
+            error(home.online() ? (alarm ? "No alarm control panels were found on this server." : "No binary sensors were found on this server.") : home.message());
+            return;
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(alarm ? "Alarm panel" : "Sensors to display");
+        if (alarm) {
+            dialog.setSingleChoiceItems(labels.toArray(new String[0]), ids.indexOf(home.entity()), (d, index) -> {
+                if (!ids.get(index).equals(home.entity()) && !canLeavePractice()) return;
+                home.select(ids.get(index));
+                paint();
+                d.dismiss();
+                dismissTopDialog();
+                homeSettings();
+            }).setNegativeButton("Cancel", null);
+        } else {
+            List<String> current = java.util.Arrays.asList(home.sensors().split(","));
+            boolean[] selected = new boolean[ids.size()];
+            for (int i = 0; i < ids.size(); i++) selected[i] = current.contains(ids.get(i));
+            dialog.setMultiChoiceItems(labels.toArray(new String[0]), selected, (d, index, checked) -> selected[index] = checked)
+                .setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> {
+                    List<String> choices = new ArrayList<>();
+                    for (int i = 0; i < ids.size(); i++) if (selected[i]) choices.add(ids.get(i));
+                    if (choices.size() > 48) { error("Choose up to 48 sensors."); return; }
+                    home.sensors(android.text.TextUtils.join(",", choices));
+                    paint();
+                });
+        }
+        showDialog(dialog.create());
     }
 
     private void wallSettings(LinearLayout form) {
@@ -703,8 +904,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
 
     private boolean canLeavePractice() {
-        if (usesHost() || !practice.active()) return true;
-        error("Disarm or clear the active practice alarm before switching to a host.");
+        if (homeMode && home.canSwitch() && !homePanel.active()) return true;
+        if (!homeMode && (usesHost() || !practice.active())) return true;
+        error("Disarm or clear the active alarm before switching connections.");
         return false;
     }
 
@@ -737,7 +939,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 if (!dialog.isShowing() || !resumed) return;
                 if (!lan.pairing()) lan.discover(name.getText().toString(), hosts -> {
                     if (!dialog.isShowing() || !resumed || lan.pairing() || pairingNotice == null) return;
-                    if (address.getText().length() == 0 && hosts.size() == 1) {
+                    if (!address.hasFocus() && address.getText().length() == 0 && hosts.size() == 1) {
                         address.setText(hosts.get(0).address);
                         if (!submitted[0]) {
                             set(pairingNotice, "Found " + hosts.get(0).name + ". Enter the six digits from that host.");
@@ -765,6 +967,8 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 if (pairingNotice != null) pairingNotice.setText("Choose a host and enter its six-digit code.");
                 return;
             }
+            if (!canLeavePractice()) return;
+            leaveHome();
             practiceMode = false;
             submitted[0] = true;
             ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))

@@ -21,7 +21,15 @@ After a VISTA alarm, use **code + OFF (1)** to silence and disarm. The keypads s
 
 Emergency keys require a hold and release. The **Zones** drawer or sidebar shows faults and bypassed zones. Use the host keypad for installer menus, user codes, and zone configuration.
 
-If an Android keypad finds the host but disconnects during verification on Windows or macOS, check the desktop version under **Settings → About** and update to **2.4.0** or newer.
+If an Android keypad finds the host but disconnects during verification on Windows or macOS, check the desktop version under **Settings → About** and update to **2.4.1** or newer.
+
+## Connect Android directly to Home Assistant
+
+Open **Settings → Home Assistant → Connect Home Assistant**. Enter the server URL and a long-lived access token from your Home Assistant profile. Use HTTPS when connecting outside your local network. RoomGuard stores the token in encrypted device storage.
+
+- Choose an existing **Alarm panel** and optionally select binary sensors for the **Zones** drawer. Home Assistant supplies alarm state and sensor readings.
+- Enable **Allow arm and disarm from this keypad** to control the selected alarm. Set the RoomGuard access code under **Change keypad access code**. If the Home Assistant alarm needs a different PIN, enter it under **Edit server and credentials**. RoomGuard sends the chosen arm or disarm command to the selected Home Assistant alarm entity.
+- Each Android keypad uses one connection at a time. Use **Return to host keypad** to go back to a paired desktop, or select **Use practice keypad** for the local practice panel.
 
 ## Mount an Android keypad
 

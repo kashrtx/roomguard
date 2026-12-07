@@ -3,9 +3,6 @@ package org.roomguard.keypad;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.SystemClock;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
-import android.util.Base64;
 import android.util.Log;
 import org.json.JSONObject;
 import org.json.JSONArray;
@@ -22,7 +19,6 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -34,10 +30,6 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
@@ -419,33 +411,16 @@ final class LanClient {
     }
 
     private void save(JSONObject credential) throws Exception {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, deviceKey());
-        byte[] encrypted = cipher.doFinal(credential.toString().getBytes(StandardCharsets.UTF_8));
-        if (!preferences.edit().putString("pairing", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP)
-            + "." + Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit()) {
+        if (!preferences.edit().putString("pairing", SecretStore.encrypt(KEY_ALIAS, credential.toString())).commit()) {
             throw new IOException("Pairing could not be saved on this device.");
         }
     }
+
     private JSONObject load() throws Exception {
         String actor = preferences.getString("pairing", null);
-        if (actor == null) return null;
-        String[] parts = actor.split("\\.", 2);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, deviceKey(), new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-        return new JSONObject(new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8));
+        return actor == null ? null : new JSONObject(SecretStore.decrypt(KEY_ALIAS, actor));
     }
-    private static SecretKey deviceKey() throws Exception {
-        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
-        store.load(null);
-        if (store.containsAlias(KEY_ALIAS)) return (SecretKey) store.getKey(KEY_ALIAS, null);
-        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
-        return generator.generateKey();
-    }
+
     private static String fingerprint(java.security.cert.Certificate certificate) throws Exception {
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded());
         return SrpPairing.encode(Arrays.copyOf(digest, 16));

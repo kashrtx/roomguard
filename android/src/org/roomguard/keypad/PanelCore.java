@@ -21,4 +21,9 @@ final class PanelCore {
     static native boolean siren(long panel, boolean enabled);
     static native void memoResult(long panel, short[] samples, int rate);
     static native int render(long panel, short[] buffer);
+    static native long startHome(String url, String token);
+    static native void stopHome(long connection);
+    static native String homeSnapshot(long connection, long revision, String panel, String sensors, boolean inventory);
+    static native boolean homeCommand(long connection, String entity, String service, String code);
+    static native void applyHome(long panel, boolean online, boolean controls, boolean declined, String update);
 }

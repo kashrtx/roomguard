@@ -108,6 +108,8 @@ Turn on **Lock keypad view when armed** to switch to the keypad automatically wh
 
 One desktop can host the alarm for the rest of the network. Join from another computer or an Android phone or tablet to use the same panel, timers, and zone status. The host approves devices and manages Home Assistant and camera assignments. [LAN and Android setup](docs/NETWORK_KEYPADS.md)
 
+The Android keypad can also connect directly to Home Assistant. Choose an existing alarm panel, pick the sensors to display, and enable keypad control if you want to arm and disarm it. [Direct Android setup](docs/NETWORK_KEYPADS.md#connect-android-directly-to-home-assistant)
+
 ## Security and recovery
 
 VISTA trouble beeps are muted by default. The keypad, trouble notice, and event history still show the fault. Use **Play trouble beeps** on the notice or **Settings → Sound** to restore the original cadence. Entry tones, chimes, and alarm sounders still work.
