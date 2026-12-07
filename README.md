@@ -110,6 +110,8 @@ One desktop can host the alarm for the rest of the network. Join from another co
 
 The Android keypad can also connect directly to Home Assistant. Choose an existing alarm panel, pick the sensors to display, and enable keypad control if you want to arm and disarm it. [Direct Android setup](docs/NETWORK_KEYPADS.md#connect-android-directly-to-home-assistant)
 
+On Android, open **Settings → Updates** to check GitHub, download an update, and open Android’s installer. Automatic checks run about once a day while the keypad is open, including in Wall Keypad mode. Android may ask you to allow installs from RoomGuard before the first in-app update.
+
 ## Security and recovery
 
 VISTA trouble beeps are muted by default. The keypad, trouble notice, and event history still show the fault. Use **Play trouble beeps** on the notice or **Settings → Sound** to restore the original cadence. Entry tones, chimes, and alarm sounders still work.

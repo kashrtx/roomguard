@@ -47,6 +47,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private HomeClient home;
     private boolean homeMode;
     private LanClient lan;
+    private AppUpdater updater;
+    private Button updatesEntry, checkUpdates, installUpdate;
+    private TextView updateStatus;
     private PanelAudio audio;
     private MemoCapture memo;
     private long memoPanel;
@@ -80,6 +83,12 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             paint();
         }
     };
+    private final Runnable updateClock = new Runnable() {
+        @Override public void run() {
+            updater.autoCheck();
+            ui.postDelayed(this, AppUpdater.AUTO_CHECK_TICK);
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -96,6 +105,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         home = new HomeClient(preferences);
         homeMode = preferences.getBoolean("homeMode", false) && home.configured();
         lan = new LanClient(preferences, ui, this);
+        updater = new AppUpdater(this, preferences, this::refreshUpdates);
         audio = new PanelAudio();
         remoteAudio = PanelCore.create(2, "", "[]");
         memo = new MemoCapture(ui, (samples, rate) -> finishMemo(samples, rate));
@@ -112,6 +122,11 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         else if (!practiceMode) lan.start();
         if (joinScan != null) ui.post(joinScan);
         paint();
+        ui.post(updateClock);
+    }
+    @Override public void onResume() {
+        super.onResume();
+        refreshUpdates();
     }
     @Override public void onStop() {
         resumed = false;
@@ -120,6 +135,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         consumeWakeBack = false;
         if (joinScan != null) ui.removeCallbacks(joinScan);
         ui.removeCallbacks(clock);
+        ui.removeCallbacks(updateClock);
         refreshQueued = false;
         lan.stop();
         home.stop();
@@ -138,6 +154,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
     @Override public void onDestroy() {
         for (AlertDialog dialog : new ArrayList<>(dialogs)) dialog.dismiss();
+        updater.close();
         lan.dispose();
         audio.close();
         PanelCore.destroy(remoteAudio);
@@ -676,7 +693,59 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         if (!homeMode && !usesHost() && !practice.active()) {
             form.addView(action("Configure practice zones and master code", () -> { dialog.dismiss(); configurePractice(); }));
         }
+        Button entry = action(updater.entryLabel(), () -> { dialog.dismiss(); updates(); });
+        updatesEntry = entry;
+        form.addView(entry);
+        dialog.setOnDismissListener(ignored -> { if (updatesEntry == entry) updatesEntry = null; });
         showDialog(dialog);
+    }
+
+    private void updates() {
+        LinearLayout form = form();
+        form.addView(text(updater.versionLabel(), 16, 0xff202526));
+        CheckBox automatic = new CheckBox(this);
+        automatic.setText("Check for updates automatically");
+        automatic.setChecked(updater.automatic());
+        automatic.setOnCheckedChangeListener((view, on) -> updater.automatic(on));
+        form.addView(automatic);
+        TextView notice = text("", 14, 0xff39444a);
+        form.addView(notice);
+        Button check = action("Check now", updater::check);
+        form.addView(check);
+        Button install = action("Download update", () -> {
+            if (!updater.ready()) {
+                updater.download();
+            } else if (!homeMode && !usesHost() && practice.active()) {
+                notice.setText("Disarm or clear the active practice alarm before installing.");
+            } else {
+                updater.install();
+            }
+        });
+        form.addView(install);
+        checkUpdates = check;
+        installUpdate = install;
+        updateStatus = notice;
+        refreshUpdates();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Updates").setView(scroll(form))
+            .setPositiveButton("Done", null).create();
+        dialog.setOnDismissListener(ignored -> {
+            if (updateStatus != notice) return;
+            updateStatus = null;
+            checkUpdates = null;
+            installUpdate = null;
+        });
+        showDialog(dialog);
+    }
+
+    private void refreshUpdates() {
+        if (updatesEntry != null) updatesEntry.setText(updater.entryLabel());
+        if (updateStatus == null) return;
+        updateStatus.setText(updater.status());
+        checkUpdates.setEnabled(!updater.busy());
+        installUpdate.setVisibility(updater.available() ? View.VISIBLE : View.GONE);
+        installUpdate.setEnabled(!updater.busy());
+        installUpdate.setText(!updater.ready() ? "Download update" :
+            updater.needsPermission() ? "Allow installs" : "Install update");
     }
 
     private void homeSettings() {

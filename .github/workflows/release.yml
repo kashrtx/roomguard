@@ -104,6 +104,8 @@ jobs:
     name: Build and exercise Android keypad
     if: github.ref_type == 'tag' || github.ref == 'refs/heads/experimental/roomguard'
     runs-on: ubuntu-latest
+    env:
+      ROOMGUARD_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5

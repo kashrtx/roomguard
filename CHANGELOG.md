@@ -3,6 +3,13 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.2] - 2026-12-07
+
+- Android now checks GitHub for updates about once a day while the keypad is open, including in Wall Keypad mode. Open **Settings → Updates** to check manually, download an update, or turn automatic checks off.
+- RoomGuard checks the APK's size, signing certificate, and GitHub checksum when available. Android asks you to confirm installation.
+
+Android users need one manual install of the signed **roomguard-android.apk** to get the updater. Install it over your existing signed RoomGuard app to keep your settings and paired devices.
+
 ## [2.4.1] - 2026-12-06
 
 ### Network keypads

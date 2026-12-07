@@ -6,6 +6,11 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 sdk=${ROOMGUARD_ANDROID_SDK:-${ANDROID_HOME:-}}
 tools=${ROOMGUARD_ANDROID_TOOLS:-$sdk/build-tools/35.0.0}
 android_jar="$sdk/platforms/android-35/android.jar"
+release_repo=${ROOMGUARD_REPO:-kashrtx/roomguard}
+[[ "$release_repo" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || {
+    echo 'ROOMGUARD_REPO must be a GitHub owner/repository.' >&2
+    exit 1
+}
 version=${ROOMGUARD_ANDROID_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo/Cargo.toml" | head -n 1)}
 version_code=${ROOMGUARD_ANDROID_VERSION_CODE:-$(python3 - "$version" <<'PY'
 import re
@@ -23,6 +28,14 @@ mkdir -p "$(dirname "$out")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/res/drawable" "$work/classes" "$work/dex" "$work/assets"
+cat > "$work/ReleaseBuild.java" <<EOF
+package org.roomguard.keypad;
+
+final class ReleaseBuild {
+    static final String REPOSITORY = "$release_repo";
+    private ReleaseBuild() {}
+}
+EOF
 if [[ -n "${ROOMGUARD_ANDROID_LIBS:-}" ]]; then
     cp -R "$ROOMGUARD_ANDROID_LIBS" "$work/lib"
 else
@@ -43,7 +56,7 @@ if command -v javac >/dev/null; then
 else
     compiler=(java -m jdk.compiler/com.sun.tools.javac.Main)
 fi
-"${compiler[@]}" -encoding UTF-8 -source 8 -target 8 -classpath "$android_jar" -d "$work/classes" "${java_files[@]}"
+"${compiler[@]}" -encoding UTF-8 -source 8 -target 8 -classpath "$android_jar" -d "$work/classes" "$work/ReleaseBuild.java" "${java_files[@]}"
 if command -v jar >/dev/null; then
     jar cf "$work/code.jar" -C "$work/classes" .
 else

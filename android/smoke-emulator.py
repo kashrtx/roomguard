@@ -39,11 +39,12 @@ def press(label):
     adb("shell", "input", "tap", *center(find(label)))
 
 
-def press_scrolling(label):
+def press_scrolling(label, exact=True):
     for _ in range(12):
         ui = elements()
         for node in ui:
-            if label in (node.get("text"), node.get("content-desc")):
+            values = (node.get("text", ""), node.get("content-desc", ""))
+            if any(value == label if exact else value.startswith(label) for value in values):
                 adb("shell", "input", "tap", *center(node))
                 return
         scroll = next(node for node in ui if node.get("scrollable") == "true")
@@ -117,6 +118,11 @@ find("1 Off")
 press("Zones")
 find("Practice zones")
 press("Close")
+press("Settings")
+press_scrolling("Updates", exact=False)
+find("Check for updates automatically")
+find("Check now")
+press("Done")
 press("Settings")
 press_scrolling("Join a RoomGuard host")
 find("Six-digit pairing code")
