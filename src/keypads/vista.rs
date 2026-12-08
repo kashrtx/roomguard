@@ -117,7 +117,7 @@ pub fn draw(
         Some(Stroke::new(0.9_f32, dim(Color32::from_rgb(0xD0, 0xCD, 0xC6), l))),
     );
     if let Some(g) = input.geometry.as_mut() {
-        for y in [178.0, 144.0, 210.0] { g.light(xf.p(BX + 76.0, BY + y)); }
+        for y in [178.0, 144.0, 210.0] { g.light(xf.p(BX + 76.0, BY + y), None); }
     }
     let led_ready = view.lcd_leds[0];
     let led_armed = view.lcd_leds[1];

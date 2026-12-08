@@ -22,6 +22,8 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
@@ -29,6 +31,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -40,7 +43,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity implements LanClient.Listener {
-    private static final int WHITE = 0xfff4f5f0, BACK = 0xff202526, GREEN = 0xffa8deb5, AMBER = 0xffffc579;
+    private static final int BACK = 0xff171919, SURFACE = 0xff1e2120, CARD = 0xff272b29;
+    private static final int LINE = 0xff3b4440, SELECTED = 0xff36493e;
+    private static final int WHITE = 0xfff3f0e8, MUTED = 0xffb9c0ba;
+    private static final int GREEN = 0xffa6d6b2, AMBER = 0xfff0c176, RED = 0xfff59185;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences preferences;
     private LocalPanel practice, homePanel;
@@ -62,9 +68,10 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private float appliedBrightness = -1f;
     private final ArrayList<AlertDialog> dialogs = new ArrayList<>();
     private TextView status, footer;
-    private Button cover;
+    private Button cover, modelPicker;
     private final Button[] selectors = new Button[3];
     private final String[] models = {"Pc1550", "Pc1832", "Vista20p"};
+    private final String[] shortModelNames = {"LED", "LCD", "Voice"};
     private Typeface regular, semibold;
     private TextView pairingNotice, homeNotice;
     private Runnable joinScan;
@@ -240,42 +247,63 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     private void build() {
         shade = null;
+        drawerRows = null;
         shownModel = "";
         zoneSignature = "";
         root = new FrameLayout(this);
         root.setBackgroundColor(BACK);
         body = vertical();
-        header = row();
-        header.setBackgroundColor(0xff171a1b);
-        header.setPadding(dp(10), dp(3), dp(8), dp(3));
-        status = text("RoomGuard", 13, GREEN);
+        Configuration configuration = getResources().getConfiguration();
+        boolean stacked = configuration.screenWidthDp < 620 || configuration.fontScale > 1.2f;
+        header = vertical();
+        header.setBackgroundColor(BACK);
+        header.setPadding(dp(12), dp(3), dp(12), dp(3));
+        LinearLayout bar = row();
+        header.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout state = vertical();
+        state.setGravity(Gravity.CENTER_VERTICAL);
+        state.setPadding(0, dp(2), dp(10), dp(2));
+        status = text("RoomGuard", 12, MUTED);
         status.setMaxLines(1);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        header.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        String[] styles = {"LED", "LCD", "Voice"};
-        for (int i = 0; i < styles.length; i++) {
-            String selected = models[i];
-            selectors[i] = action(styles[i], () -> selectModel(selected));
-            selectors[i].setContentDescription(friendly(selected));
-            header.addView(selectors[i]);
+        footer = text("", 15, WHITE);
+        footer.setTypeface(semibold);
+        footer.setMaxLines(2);
+        footer.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        state.addView(status);
+        state.addView(footer);
+        if (stacked) header.addView(state, 0, new LinearLayout.LayoutParams(-1, -2));
+        else bar.addView(state, new LinearLayout.LayoutParams(0, -2, 1));
+
+        modelPicker = null;
+        if (stacked) {
+            for (int i = 0; i < selectors.length; i++) selectors[i] = null;
+            modelPicker = toolbarAction("Keypad", this::chooseModel);
+            bar.addView(modelPicker, new LinearLayout.LayoutParams(0, -2, 1));
+        } else {
+            LinearLayout choices = row();
+            choices.setBackground(surface(SURFACE, 12, LINE));
+            choices.setPadding(dp(2), 0, dp(2), 0);
+            for (int i = 0; i < shortModelNames.length; i++) {
+                String selected = models[i];
+                selectors[i] = toolbarAction(shortModelNames[i], () -> selectModel(selected));
+                selectors[i].setContentDescription(friendly(selected));
+                choices.addView(selectors[i]);
+            }
+            bar.addView(choices);
         }
-        cover = action("Cover", () -> {
+        cover = toolbarAction("Cover", () -> {
             wall.hideMenu();
             coverOpen = !coverOpen;
             preferences.edit().putBoolean("coverOpen", coverOpen).apply();
             paint();
         });
-        header.addView(cover);
-        header.addView(action("Zones", this::openZones));
-        header.addView(action("Settings", this::settings));
+        bar.addView(cover);
+        bar.addView(toolbarAction("Zones", this::openZones));
+        bar.addView(toolbarAction("Settings", this::settings));
         keypad = new KeypadSurface(this, this::key, this::revealControls, this::showDialog);
         body.addView(keypad, new LinearLayout.LayoutParams(-1, 0, 1));
-        footer = text("", 12, 0xffdddcd6);
-        footer.setGravity(Gravity.CENTER);
-        footer.setMaxLines(1);
-        footer.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        footer.setPadding(dp(6), dp(3), dp(6), dp(3));
-        footer.setBackgroundColor(0xff171a1b);
         root.addView(body, new FrameLayout.LayoutParams(-1, -1));
         blackout = new View(this);
         blackout.setBackgroundColor(0xff000000);
@@ -287,21 +315,29 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         setContentView(root);
     }
 
+    private void chooseModel() {
+        PopupMenu menu = new PopupMenu(this, modelPicker);
+        for (int i = 0; i < models.length; i++)
+            menu.getMenu().add(0, i, i, friendly(models[i]));
+        menu.setOnMenuItemClickListener(item -> {
+            selectModel(models[item.getItemId()]);
+            return true;
+        });
+        menu.show();
+    }
+
     private void configureWallLayout() {
-        if (header.getParent() != null) ((android.view.ViewGroup) header.getParent()).removeView(header);
-        if (footer.getParent() != null) ((android.view.ViewGroup) footer.getParent()).removeView(footer);
+        if (header.getParent() != null) ((ViewGroup) header.getParent()).removeView(header);
         root.removeView(blackout);
+        header.animate().cancel();
+        header.setAlpha(1f);
         if (wall.enabled()) {
             root.addView(header, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-            root.addView(footer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
             root.addView(blackout, new FrameLayout.LayoutParams(-1, -1));
             header.setVisibility(View.GONE);
-            footer.setVisibility(View.GONE);
         } else {
             body.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
-            body.addView(footer, new LinearLayout.LayoutParams(-1, -2));
             header.setVisibility(View.VISIBLE);
-            footer.setVisibility(View.VISIBLE);
         }
         root.setBackgroundColor(wall.enabled() ? 0xff000000 : BACK);
     }
@@ -322,8 +358,14 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         }
         black = sleep;
         boolean showMenu = !enabled || (!black && wall.menu(now));
-        header.setVisibility(showMenu ? View.VISIBLE : View.GONE);
-        footer.setVisibility(showMenu ? View.VISIBLE : View.GONE);
+        if (showMenu && header.getVisibility() != View.VISIBLE) {
+            header.setAlpha(0f);
+            header.setVisibility(View.VISIBLE);
+            header.animate().alpha(1f).setDuration(150).start();
+        } else if (!showMenu && header.getVisibility() == View.VISIBLE) {
+            header.animate().cancel();
+            header.setVisibility(View.GONE);
+        }
         keypad.setVisibility(black ? View.INVISIBLE : View.VISIBLE);
         blackout.setVisibility(black ? View.VISIBLE : View.GONE);
         if (!keyHeld) wallDark = enabled && wall.night(now);
@@ -350,7 +392,18 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         wall.hideMenu();
         pruneDialogs();
         dialogs.add(dialog);
+        if (dialog.getWindow() != null)
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         dialog.show();
+        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL}) {
+            Button button = dialog.getButton(which);
+            if (button != null) {
+                button.setTypeface(semibold);
+                button.setAllCaps(false);
+                button.setMinHeight(dp(48));
+            }
+        }
         paint();
     }
 
@@ -479,11 +532,16 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         }
         cover.setContentDescription(coverOpen ? "Close cover" : "Open cover");
         for (int i = 0; i < selectors.length; i++) {
+            Button selector = selectors[i];
             boolean selected = models[i].equals(shownModel);
-            if (selectors[i].isSelected() != selected) {
-                selectors[i].setSelected(selected);
-                selectors[i].setBackground(surface(selected ? 0xff315543 : 0xff292e31,
-                    selected ? 0xff294638 : 0xff252a2c, 6, selected ? 0xff497a61 : 0xff333a3d));
+            if (selector != null && selector.isSelected() != selected) {
+                selector.setSelected(selected);
+                selector.setBackground(buttonBackground(selected ? SELECTED : SURFACE, selected ? LINE : 0));
+                selector.setTextColor(selected ? GREEN : MUTED);
+            }
+            if (selected && modelPicker != null) {
+                set(modelPicker, shortModelNames[i] + " keypad");
+                modelPicker.setContentDescription("Choose keypad · " + friendly(shownModel));
             }
         }
         String detail = display.optString("title", lan.message());
@@ -496,6 +554,8 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         if (paired && !fresh && state != null) detail = "Host offline · Last known status · " + detail;
         if (homeMode && (!home.ready() || !home.message().equals("Home Assistant connected."))) detail = home.message();
         set(footer, detail);
+        int statusColor = !local && !fresh || homeMode && !home.ready() ? AMBER : panelColor(display.optString("status"));
+        if (footer.getCurrentTextColor() != statusColor) footer.setTextColor(statusColor);
         boolean siren = preferences.getBoolean("siren", false);
         if (fresh) {
             audio.source(remoteAudio);
@@ -575,38 +635,62 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         else finishMemo(null, 0);
     }
 
+    private static int panelColor(String state) {
+        switch (state) {
+            case "Alarm":
+            case "Lockout": return RED;
+            case "Entry":
+            case "Exit":
+            case "NotReady": return AMBER;
+            case "Ready": return GREEN;
+            default: return WHITE;
+        }
+    }
+
     private void openZones() {
         if (shade != null) return;
         shade = new FrameLayout(this);
-        shade.setBackgroundColor(0x970b1111);
+        shade.setBackgroundColor(0xa8171919);
         shade.setOnClickListener(v -> closeZones());
         LinearLayout drawer = vertical();
-        drawer.setBackgroundColor(0xff262f2c);
-        drawer.setPadding(dp(18), dp(10), dp(16), dp(12));
+        drawer.setBackground(surface(SURFACE, 14, LINE));
+        drawer.setPadding(dp(16), dp(10), dp(14), dp(12));
         drawer.setClickable(true);
         LinearLayout title = row();
-        title.addView(text(homeMode ? "Home Assistant sensors" : usesHost() ? "Host zones" : "Practice zones", 20, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
-        title.addView(action("Close", this::closeZones));
+        TextView heading = text(homeMode ? "Home Assistant sensors" : usesHost() ? "Host zones" : "Practice zones", 19, WHITE);
+        heading.setTypeface(semibold);
+        title.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        title.addView(toolbarAction("Close", this::closeZones));
         drawer.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        if (!usesHost() && !homeMode) drawer.addView(hint("Tap a zone’s state to simulate opening or closing it."));
         drawerRows = vertical();
         ScrollView scroll = scroll(drawerRows);
         drawer.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(30), dp(360));
-        shade.addView(drawer, new FrameLayout.LayoutParams(width, -1, Gravity.RIGHT));
+        int width = Math.min(root.getWidth() - dp(26), dp(370));
+        FrameLayout.LayoutParams drawerBounds = new FrameLayout.LayoutParams(width, -1, Gravity.END);
+        drawerBounds.setMargins(dp(5), dp(6), dp(6), dp(6));
+        shade.addView(drawer, drawerBounds);
         root.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        drawer.setTranslationX(dp(24));
+        drawer.setAlpha(0f);
+        drawer.animate().translationX(0f).alpha(1f).setInterpolator(new DecelerateInterpolator()).setDuration(180).start();
         wall.interact();
         wall.hideMenu();
         paint();
         body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         zoneSignature = "";
         updateZones();
     }
+
     private void closeZones() {
         if (shade != null) root.removeView(shade);
         body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         shade = null;
         drawerRows = null;
     }
+
     private void updateZones() {
         if (drawerRows == null) return;
         JSONArray zones = display.optJSONArray("zones");
@@ -614,38 +698,64 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         if (signature.equals(zoneSignature)) return;
         zoneSignature = signature;
         drawerRows.removeAllViews();
-        if (zones == null || zones.length() == 0) {
-            drawerRows.addView(text(homeMode ? "Select sensors in Home Assistant settings." : "Waiting for zone status.", 15, AMBER));
-            return;
-        }
-        for (int i = 0; i < zones.length(); i++) {
+        int displayed = 0;
+        if (zones != null) for (int i = 0; i < zones.length(); i++) {
             JSONObject z = zones.optJSONObject(i);
             if (z == null || "Null".equals(z.optString("kind"))) continue;
             int index = i;
+            if (displayed++ > 0) {
+                View separator = new View(this);
+                separator.setBackgroundColor(LINE);
+                drawerRows.addView(separator, new LinearLayout.LayoutParams(-1, dp(1)));
+            }
             LinearLayout row = row();
-            row.setPadding(0, dp(10), 0, dp(10));
+            row.setPadding(0, dp(5), 0, dp(5));
+            row.setMinimumHeight(dp(52));
+            boolean alarm = z.optBoolean("alarm");
             boolean fault = z.optBoolean("fault") || z.optBoolean("tamper");
             boolean open = z.optBoolean("open");
-            String state = z.optBoolean("alarm") ? "Alarm" : fault ? "Trouble" : z.optBoolean("bypassed")
-                ? "Bypassed" : open ? "Open" : "Closed";
-            if (z.optBoolean("sensor") && !fault) {
+            boolean bypassed = z.optBoolean("bypassed");
+            String state = alarm ? "Alarm" : fault ? "Trouble" : bypassed ? "Bypassed" : open ? "Open" : "Closed";
+            if (z.optBoolean("sensor") && !fault && !alarm && !bypassed) {
                 String kind = z.optString("device_class");
                 if (!(kind.equals("door") || kind.equals("window") || kind.equals("opening") || kind.equals("garage_door")))
                     state = open ? "Active" : "Clear";
             }
-            String description = homeMode ? z.optString("label") : String.format(Locale.ROOT, "%02d  %s", z.optInt("num"), z.optString("label"));
-            row.addView(text(description, 16, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
-            if (usesHost() || homeMode) row.addView(text(state, 14, state.equals("Closed") || state.equals("Clear") ? GREEN : AMBER));
-            else row.addView(action(state, () -> { practice.toggle(index); paint(); }));
+            if (!homeMode) {
+                TextView number = text(String.format(Locale.ROOT, "%02d", z.optInt("num")), 12, MUTED);
+                number.setPadding(0, 0, dp(12), 0);
+                row.addView(number);
+            }
+            TextView name = text(z.optString("label"), 15, WHITE);
+            name.setPadding(0, 0, dp(8), 0);
+            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            int color = alarm ? RED : fault || bypassed || open ? AMBER : GREEN;
+            if (usesHost() || homeMode) {
+                TextView badge = text(state, 13, color);
+                badge.setTypeface(semibold);
+                badge.setBackground(surface(CARD, 10, LINE));
+                badge.setPadding(dp(9), dp(5), dp(9), dp(5));
+                row.addView(badge);
+            } else {
+                Button toggle = toolbarAction(state, () -> { practice.toggle(index); paint(); });
+                toggle.setTextColor(color);
+                row.addView(toggle);
+            }
             drawerRows.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (displayed == 0) {
+            drawerRows.addView(hint(homeMode ? "Select sensors in Home Assistant settings."
+                : usesHost() ? "No zones reported by the host yet." : "There are no active practice zones."));
         }
     }
 
     private void settings() {
         LinearLayout form = form();
-        form.addView(text(homeMode ? "Home Assistant supplies the alarm state and sensor readings." : usesHost() ? "Sensors and programming are managed on your RoomGuard host." :
-            "Practice mode uses simulated zones and the desktop panel engine.", 14, 0xff39444a));
-        CheckBox siren = new CheckBox(this);
+        form.addView(hint(homeMode ? "Home Assistant supplies the alarm and sensor status." : usesHost()
+            ? "Your RoomGuard host manages sensors and panel programming."
+            : "Practice mode uses simulated zones."));
+        section(form, "Sound and display");
+        CheckBox siren = checkbox();
         siren.setText("Play siren on this device");
         siren.setChecked(preferences.getBoolean("siren", false));
         siren.setOnCheckedChangeListener((box, on) -> {
@@ -653,7 +763,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             paint();
         });
         form.addView(siren);
-        CheckBox screen = new CheckBox(this);
+        CheckBox screen = checkbox();
         screen.setText("Keep the display awake");
         screen.setChecked(preferences.getBoolean("keepScreen", false));
         screen.setOnCheckedChangeListener((box, on) -> {
@@ -662,7 +772,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         });
         form.addView(screen);
         wallSettings(form);
-        CheckBox instructions = new CheckBox(this);
+        CheckBox instructions = checkbox();
         instructions.setText("Show the complete open cover on phones");
         instructions.setChecked(fullCover);
         instructions.setOnCheckedChangeListener((box, on) -> {
@@ -671,6 +781,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             paint();
         });
         form.addView(instructions);
+        section(form, "Connections");
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Keypad settings").setView(scroll(form))
             .setPositiveButton("Done", null).create();
         form.addView(action("Home Assistant", () -> { dialog.dismiss(); homeSettings(); }));
@@ -691,8 +802,10 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, w) -> { dialog.dismiss(); lan.forget(); paint(); }).create())));
         }
         if (!homeMode && !usesHost() && !practice.active()) {
+            section(form, "Practice");
             form.addView(action("Configure practice zones and master code", () -> { dialog.dismiss(); configurePractice(); }));
         }
+        section(form, "App");
         Button entry = action(updater.entryLabel(), () -> { dialog.dismiss(); updates(); });
         updatesEntry = entry;
         form.addView(entry);
@@ -702,13 +815,13 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     private void updates() {
         LinearLayout form = form();
-        form.addView(text(updater.versionLabel(), 16, 0xff202526));
-        CheckBox automatic = new CheckBox(this);
+        form.addView(hint(updater.versionLabel()));
+        CheckBox automatic = checkbox();
         automatic.setText("Check for updates automatically");
         automatic.setChecked(updater.automatic());
         automatic.setOnCheckedChangeListener((view, on) -> updater.automatic(on));
         form.addView(automatic);
-        TextView notice = text("", 14, 0xff39444a);
+        TextView notice = hint("");
         form.addView(notice);
         Button check = action("Check now", updater::check);
         form.addView(check);
@@ -751,7 +864,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private void homeSettings() {
         home.refresh();
         LinearLayout form = form();
-        TextView notice = text(home.message(), 15, 0xff39444a);
+        TextView notice = hint(home.message());
         homeNotice = notice;
         form.addView(notice);
         if (home.configured() && !homeMode) {
@@ -769,9 +882,10 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             homeConnectionForm();
         }));
         if (homeMode) {
+            section(form, "Alarm and sensors");
             form.addView(action("Choose alarm panel", () -> pickHomeEntities(true)));
             form.addView(action("Choose sensors to display", () -> pickHomeEntities(false)));
-            CheckBox controls = new CheckBox(this);
+            CheckBox controls = checkbox();
             controls.setText("Allow arm and disarm from this keypad");
             controls.setChecked(home.controls());
             controls.setEnabled(home.ready());
@@ -796,7 +910,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                         catch (Exception failure) { error(failure.getMessage()); }
                     }).create());
             }));
-            form.addView(text("RoomGuard checks the keypad code first. Use the alarm PIN field if Home Assistant requires a different code.", 14, 0xff39444a));
+            form.addView(text("RoomGuard checks the keypad code first. Use the alarm PIN field if Home Assistant requires a different code.", 14, MUTED));
             form.addView(action("Use practice keypad", () -> {
                 if (!canLeavePractice()) return;
                 dismissTopDialog();
@@ -829,13 +943,14 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     private void homeConnectionForm() {
         LinearLayout form = form();
-        EditText address = field("Server URL, e.g. http://homeassistant.local:8123", home.address(), 240, false);
+        EditText address = field("Home Assistant URL", home.address(), 240, false);
         EditText token = field(home.configured() ? "Access token (blank keeps saved token)" : "Long-lived access token", "", 4096, true);
         EditText pin = field("Home Assistant alarm PIN (optional)", "", 64, true);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         token.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        form.addView(text("Create an access token in your Home Assistant profile. Local HTTP addresses send this token over your local network. Use HTTPS on other networks.", 14, 0xff39444a));
+        form.addView(hint("Create a long-lived access token in your Home Assistant profile. Use HTTPS when connecting over the internet."));
+        section(form, "Server details");
         form.addView(address);
         form.addView(token);
         form.addView(pin);
@@ -900,7 +1015,8 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
 
     private void wallSettings(LinearLayout form) {
-        CheckBox mode = new CheckBox(this);
+        section(form, "Wall mount");
+        CheckBox mode = checkbox();
         mode.setText("Wall Keypad mode");
         mode.setChecked(wall.enabled());
         form.addView(mode);
@@ -924,8 +1040,8 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             }
         });
         options.addView(text("Hold the display or indicator lights for controls. A tap wakes the black screen.",
-            14, 0xff39444a));
-        CheckBox shift = new CheckBox(this);
+            14, MUTED));
+        CheckBox shift = checkbox();
         shift.setText("Shift keypad slightly while idle");
         shift.setChecked(wall.shift());
         shift.setOnCheckedChangeListener((box, on) -> {
@@ -950,7 +1066,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         lighting.setTag("lighting");
         options.addView(lighting);
         options.addView(text("Auto uses room light, with night lighting from 8 PM to 8 AM when light readings are unavailable.",
-            13, 0xff39444a));
+            13, MUTED));
         Button timeout = action("Black screen · " + timeoutLabel(), () -> {
             int[] values = {15, 120, 300};
             String[] labels = {"15 seconds", "2 minutes", "5 minutes"};
@@ -988,19 +1104,19 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         EditText address = field("Host IPv4 address", "", 15, false);
         EditText name = field("Name for this device", preferences.getString("deviceName", "Android keypad"), 40, false);
         EditText pin = field("Six-digit pairing code", "", 6, false);
-        pin.setTextSize(24);
+        pin.setTextSize(23);
         pin.setTypeface(Typeface.MONOSPACE);
         pin.setInputType(InputType.TYPE_CLASS_NUMBER);
         pin.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE);
         address.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        form.addView(text("On the PC, open Settings → Network and generate a pairing code.", 14, 0xff39444a));
+        form.addView(hint("On your RoomGuard host, open Settings → Network and generate a pairing code."));
         form.addView(action("Find hosts", () -> {
             if (!lan.pairing()) lan.discover(name.getText().toString(), hosts -> chooseHost(hosts, address));
         }));
         form.addView(address);
         form.addView(pin);
         form.addView(name);
-        pairingNotice = text("Searching your network…", 14, 0xff425c51);
+        pairingNotice = hint("Searching your network…");
         form.addView(pairingNotice);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Join RoomGuard").setView(scroll(form))
             .setNegativeButton("Close", null).setPositiveButton("Request approval", null).create();
@@ -1070,7 +1186,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private void configurePractice() {
         LinearLayout form = form();
         form.addView(action("Change practice master code", this::changeCode));
-        form.addView(text("Configure timers and installer settings with the selected keypad.", 14, 0xff39444a));
+        form.addView(text("Configure timers and installer settings with the selected keypad.", 14, MUTED));
         EditText[] zone = new EditText[6];
         for (int i = 0; i < zone.length; i++) {
             zone[i] = field("Zone " + (i+1), practice.label(i), 32, false);
@@ -1137,9 +1253,34 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
     private LinearLayout form() {
         LinearLayout layout = vertical();
-        layout.setPadding(dp(20), dp(5), dp(20), dp(8));
+        layout.setPadding(dp(20), dp(6), dp(20), dp(10));
+        layout.setFocusableInTouchMode(true);
         return layout;
     }
+
+    private void section(LinearLayout layout, String label) {
+        TextView heading = text(label, 13, GREEN);
+        heading.setTypeface(semibold);
+        heading.setPadding(0, dp(16), 0, dp(5));
+        if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        layout.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private TextView hint(String value) {
+        TextView label = text(value, 14, MUTED);
+        label.setPadding(0, dp(4), 0, dp(6));
+        return label;
+    }
+
+    private CheckBox checkbox() {
+        CheckBox box = new CheckBox(this);
+        box.setTypeface(regular);
+        box.setTextSize(14);
+        box.setMinHeight(dp(48));
+        box.setPadding(dp(3), dp(4), dp(4), dp(4));
+        return box;
+    }
+
     private ScrollView scroll(View view) {
         ScrollView scroll = new ScrollView(this) {
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -1151,9 +1292,11 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 return super.dispatchKeyEvent(event);
             }
         };
+        scroll.setVerticalScrollBarEnabled(true);
         scroll.addView(view);
         return scroll;
     }
+
     private EditText field(String hint, String value, int limit, boolean secret) {
         EditText edit = new EditText(this);
         edit.setSingleLine(true);
@@ -1162,8 +1305,23 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
         edit.setInputType(InputType.TYPE_CLASS_TEXT | (secret ? InputType.TYPE_TEXT_VARIATION_PASSWORD
             : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+        edit.setTextSize(15);
+        edit.setTextColor(WHITE);
+        edit.setHintTextColor(MUTED);
+        edit.setMinHeight(dp(50));
+        edit.setPadding(dp(12), dp(7), dp(12), dp(7));
+        GradientDrawable background = surface(BACK, 9, LINE);
+        GradientDrawable focused = surface(BACK, 9, GREEN);
+        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused}, focused);
+        states.addState(new int[0], background);
+        edit.setBackground(states);
+        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1, -2);
+        bounds.setMargins(0, dp(4), 0, dp(4));
+        edit.setLayoutParams(bounds);
         return edit;
     }
+
     private TextView text(String value, int size, int color) {
         TextView text = new TextView(this);
         text.setText(value);
@@ -1172,33 +1330,61 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         text.setTextColor(color);
         return text;
     }
+
     private static void set(TextView text, String value) {
         if (!value.contentEquals(text.getText())) text.setText(value);
     }
-    private Button action(String label, Runnable action) {
+
+    private Button action(String label, Runnable onClick) {
+        Button button = button(label, onClick);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setPadding(dp(12), dp(5), dp(12), dp(5));
+        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1, -2);
+        bounds.setMargins(0, dp(3), 0, dp(3));
+        button.setLayoutParams(bounds);
+        return button;
+    }
+
+    private Button toolbarAction(String label, Runnable onClick) {
+        Button button = button(label, onClick);
+        button.setGravity(Gravity.CENTER);
+        button.setMaxLines(1);
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        button.setBackground(buttonBackground(SURFACE, 0));
+        button.setPadding(dp(9), 0, dp(9), 0);
+        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-2, -2);
+        bounds.setMargins(dp(2), 0, dp(2), 0);
+        button.setLayoutParams(bounds);
+        return button;
+    }
+
+    private Button button(String label, Runnable onClick) {
         Button button = new Button(this);
         button.setAllCaps(false);
         button.setText(label);
         button.setTextSize(13);
         button.setTypeface(semibold);
-        button.setTextColor(WHITE);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
-        button.setMinimumHeight(dp(36));
-        button.setMinHeight(dp(36));
-        button.setPadding(dp(10), 0, dp(10), 0);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24ffffff),
-            surface(0xff303639, 0xff272c2f, 6, 0xff40474a), null));
-        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-2, -2);
-        bounds.setMargins(dp(2), dp(2), dp(2), dp(2));
-        button.setLayoutParams(bounds);
-        button.setOnClickListener(view -> action.run());
+        button.setTextColor(new ColorStateList(new int[][]{
+            {-android.R.attr.state_enabled}, new int[0]
+        }, new int[]{MUTED, WHITE}));
+        button.setMinimumWidth(dp(48));
+        button.setMinWidth(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setMinHeight(dp(48));
+        button.setBackground(buttonBackground(CARD, LINE));
+        button.setOnClickListener(view -> onClick.run());
         return button;
     }
-    private GradientDrawable surface(int top, int bottom, int radius, int line) {
-        GradientDrawable drawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, bottom});
+
+    private RippleDrawable buttonBackground(int fill, int border) {
+        return new RippleDrawable(ColorStateList.valueOf(0x34a6d6b2), surface(fill, 9, border), null);
+    }
+
+    private GradientDrawable surface(int fill, int radius, int line) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fill);
         drawable.setCornerRadius(dp(radius));
-        drawable.setStroke(dp(1), line);
+        if (line != 0) drawable.setStroke(dp(1), line);
         return drawable;
     }
     private int dp(float amount) {

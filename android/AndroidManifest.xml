@@ -11,7 +11,7 @@
         android:usesCleartextTraffic="false"
         android:icon="@drawable/roomguard"
         android:label="RoomGuard Keypad"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/RoomGuard">
         <provider android:name=".UpdateApkProvider"
             android:authorities="org.roomguard.keypad.updates"
             android:exported="false"

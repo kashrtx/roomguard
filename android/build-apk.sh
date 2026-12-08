@@ -45,6 +45,7 @@ cp "$repo"/android/keypad-art/* "$work/assets/"
 cp "$repo"/assets/fonts/Inter-{Regular,SemiBold}.otf "$work/assets/"
 cp "$repo"/assets/fonts/LICENSE-Inter.txt "$work/assets/"
 
+cp -R "$repo/android/res/." "$work/res/"
 cp "$repo/assets/icon/icon-256.png" "$work/res/drawable/roomguard.png"
 "$tools/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$android_jar" --manifest "$repo/android/AndroidManifest.xml" \

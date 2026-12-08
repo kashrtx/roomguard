@@ -1365,7 +1365,7 @@ impl HomeUi {
                         live_dot(ui, theme::RED);
                         ui.label(RichText::new("External Home Assistant siren is sounding").font(theme::semi(13.0)).color(theme::RED));
                         if ui
-                            .add(egui::Button::new(RichText::new("Silence siren").color(Color32::WHITE)).fill(theme::RED))
+                            .add(super::primary("Silence siren", theme::RED))
                             .clicked()
                         {
                             engine.send(EngineMsg::SilenceHaSiren);

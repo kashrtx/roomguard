@@ -251,17 +251,18 @@ pub fn glow(p: &Painter, center: Pos2, radius: f32, color: Color32) {
 }
 
 /// A recessed rectangular/square LED lens (classic PC1550 style).
-pub fn square_led(p: &Painter, center: Pos2, size: Vec2, color: Color32, lit: bool, lights: f32) {
+pub fn square_led(p: &Painter, center: Pos2, size: Vec2, color: Color32, lit: bool, lights: f32, bloom: bool) {
     let rect = Rect::from_center_size(center, size);
     let r = (size.x.min(size.y) * 0.22).max(1.0);
     // Molded bezel recess
     p.rect_filled(rect.expand(size.x * 0.14), r + 0.8, dim(Color32::from_rgb(0x6E, 0x6A, 0x64), lights));
     p.rect_filled(rect.expand(size.x * 0.06), r + 0.3, Color32::from_rgb(0x28, 0x24, 0x22));
     if lit {
-        let boost = 0.55 + 0.35 * (1.0 - lights);
-        // Wide soft bloom onto the glossy faceplate
-        glow(p, center, size.x * 2.9, alpha(color, 0.42 * boost));
-        glow(p, center, size.x * 1.45, alpha(color, 0.72));
+        if bloom {
+            let boost = 0.55 + 0.35 * (1.0 - lights);
+            glow(p, center, size.x * 2.9, alpha(color, 0.42 * boost));
+            glow(p, center, size.x * 1.45, alpha(color, 0.72));
+        }
         // Diffused glowing lens body
         p.rect_filled(rect, r, color);
         // Bright hot center core

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="RoomGuard" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#A6D6B2</item>
+        <item name="android:colorBackground">#171919</item>
+        <item name="android:windowBackground">#171919</item>
+        <item name="android:textColorPrimary">#F3F0E8</item>
+        <item name="android:textColorSecondary">#B9C0BA</item>
+        <item name="android:alertDialogTheme">@style/RoomGuardDialog</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#171919</item>
+        <item name="android:navigationBarColor">#171919</item>
+    </style>
+
+    <style name="RoomGuardDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#A6D6B2</item>
+        <item name="android:colorBackgroundFloating">#272B29</item>
+        <item name="android:textColorPrimary">#F3F0E8</item>
+        <item name="android:textColorSecondary">#B9C0BA</item>
+        <item name="android:backgroundDimAmount">0.62</item>
+    </style>
+</resources>

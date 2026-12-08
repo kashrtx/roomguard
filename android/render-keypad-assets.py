@@ -34,11 +34,17 @@ for model_index, model in enumerate(models):
         base.crop(crop).save(out / f"{variant}.png", optimize=True)
         strip = Image.new("RGBA", (right - x, bottom - y))
         rects = []
+        halos = []
 
         def shift(rect):
             return [round(n - (x if i % 2 == 0 else y), 3) for i, n in enumerate(rect)]
 
-        for cx, cy in metadata["lights"]:
+        for (cx, cy), halo in zip(metadata["lights"], metadata["light_halos"], strict=True):
+            if halo:
+                radius, rgb = halo
+                halos.append([round(cx - x, 3), round(cy - y, 3), round(radius, 3), rgb])
+            else:
+                halos.append(None)
             scale = metadata["scale"]
             neighbor_y = sorted(py for px, py in metadata["lights"] if abs(px - cx) < scale * 2 and py != cy)
             top_limit = max(((cy + py) / 2 for py in neighbor_y if py < cy), default=cy - 16 * scale)
@@ -59,6 +65,8 @@ for model_index, model in enumerate(models):
         data = {"size": [right - x, bottom - y], "scale": metadata["scale"], "face": shift(metadata["face"]),
                 "lcd": shift(metadata["lcd"]) if metadata["lcd"] else None, "lights": rects,
                 "keys": [[key, shift(rect)] for key, rect in metadata["keys"]]}
+        if any(halos):
+            data["halos"] = halos
         if args.theme and metadata.get("controls"):
             data["controls"] = shift(metadata["controls"])
         count = {"Pc1550": (15, 0), "Pc1832": (22, 0), "Vista20p": (16, 4)}[model][door]

@@ -275,16 +275,20 @@ fn draw_led_module(p: &Painter, xf: &Xf, view: &View, l: f32, t: f64, mut geomet
     for (i, (name, color)) in status_items.iter().enumerate() {
         let y = fy0 + 17.5 + i as f32 * 15.0;
         let lit = view.leds[i].lit(t);
-        if let Some(g) = geometry.as_deref_mut() { g.light(xf.p(led_x, y)); }
-        paint::square_led(p, xf.p(led_x, y), led_sz, *color, lit, l);
+        if let Some(g) = geometry.as_deref_mut() {
+            g.light(xf.p(led_x, y), Some((led_sz.x * 2.9, *color)));
+        }
+        paint::square_led(p, xf.p(led_x, y), led_sz, *color, lit, l, geometry.is_none());
         p.text(xf.p(label_x, y), Align2::LEFT_CENTER, *name, theme::semi(xf.s(9.2)), ink);
     }
 
     for z in 0..6usize {
         let y = fy0 + 104.0 + z as f32 * 14.8;
         let lit = view.leds[5 + z].lit(t);
-        if let Some(g) = geometry.as_deref_mut() { g.light(xf.p(led_x, y)); }
-        paint::square_led(p, xf.p(led_x, y), led_sz, LED_RED, lit, l);
+        if let Some(g) = geometry.as_deref_mut() {
+            g.light(xf.p(led_x, y), Some((led_sz.x * 2.9, LED_RED)));
+        }
+        paint::square_led(p, xf.p(led_x, y), led_sz, LED_RED, lit, l, geometry.is_none());
         p.text(xf.p(label_x, y), Align2::LEFT_CENTER, format!("Zone {}", z + 1), theme::semi(xf.s(9.2)), ink);
     }
 

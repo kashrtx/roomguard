@@ -17,6 +17,7 @@ pub(super) struct Geometry {
     scale: f32,
     lcd: Option<[f32; 4]>,
     lights: Vec<[f32; 2]>,
+    light_halos: Vec<Option<(f32, [u8; 3])>>,
     pub(super) keys: Vec<(u32, [f32; 4])>,
     controls: Option<[f32; 4]>,
     #[serde(skip)]
@@ -36,7 +37,10 @@ impl Geometry {
     }
     pub(super) fn lcd(&mut self, rect: Rect) { self.lcd = Some(rect_box(rect)); }
     pub(super) fn controls(&mut self, rect: Rect) { self.controls = Some(rect_box(rect)); }
-    pub(super) fn light(&mut self, p: egui::Pos2) { self.lights.push([p.x, p.y]); }
+    pub(super) fn light(&mut self, p: egui::Pos2, halo: Option<(f32, Color32)>) {
+        self.lights.push([p.x, p.y]);
+        self.light_halos.push(halo.map(|(radius, color)| (radius, [color.r(), color.g(), color.b()])));
+    }
 }
 
 pub(crate) struct Export {

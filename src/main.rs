@@ -97,7 +97,7 @@ fn run(
         .with_title(util::app_name())
         .with_app_id(if update::experimental_build().is_some() { "roomguard-experimental" } else { "roomguard" })
         .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([1180.0, 740.0])
+        .with_min_inner_size([940.0, 620.0])
         .with_icon(app::window_icon());
     if export.is_some() {
         viewport = viewport.with_inner_size([1440.0, 1200.0]);

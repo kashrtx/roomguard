@@ -3,6 +3,13 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## Unreleased
+
+- Desktop gives the keypad more room, with clearer status, a cleaner camera and activity layout, and sidebars that open on demand in smaller windows.
+- Settings, pairing, setup, and zone controls use more readable text and clearer action placement.
+- Android uses the same console colors, with larger controls, a compact layout for larger text, and a redesigned zone drawer. Wall Keypad mode keeps temporary controls and the black idle display.
+- Both DSC keypads on Android now show a smooth status-light glow in day and night lighting.
+
 ## [2.4.2] - 2026-12-07
 
 - Android now checks GitHub for updates about once a day while the keypad is open, including in Wall Keypad mode. Open **Settings → Updates** to check manually, download an update, or turn automatic checks off.

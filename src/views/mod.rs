@@ -45,19 +45,22 @@ pub fn status_color(s: StatusKind) -> Color32 {
 }
 
 /// A small coloured label, like a status chip with consistent compact height.
-pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let font = theme::semi(11.0);
+pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    let font = theme::semi(11.5);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
     let size = galley.size() + egui::vec2(14.0, 5.0);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().rect_filled(rect, egui::Rounding::same(9.0), color.gamma_multiply(0.18));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, egui::Rounding::same(9.0), crate::paint::mix(theme::CARD, color, 0.12));
     ui.painter().galley(rect.center() - galley.size() * 0.5, galley, color);
+    response
 }
 
 pub fn accent_button(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::WHITE).font(theme::semi(13.5)))
-            .fill(color.gamma_multiply(0.85))
-            .rounding(egui::Rounding::same(6.0)),
-    )
+    ui.add(primary(text, color))
+}
+
+pub fn primary(text: &str, color: Color32) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).color(Color32::from_rgb(20, 31, 24)).font(theme::semi(13.5)))
+        .fill(color)
+        .rounding(egui::Rounding::same(7.0))
 }

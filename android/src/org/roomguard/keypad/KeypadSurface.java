@@ -7,8 +7,10 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
@@ -37,6 +39,7 @@ final class KeypadSurface extends FrameLayout {
     };
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint ink = new Paint();
+    private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final AssetManager assets;
     private final Input input;
     private final Runnable reveal;
@@ -45,17 +48,36 @@ final class KeypadSurface extends FrameLayout {
     private final RectF drawBox = new RectF();
     private final RectF source = new RectF();
     private final RectF mapped = new RectF();
-    private final RectF dotBounds = new RectF();
     private final Rect bitmapCrop = new Rect();
     private Bitmap background, active;
     private RectF face, lcd;
     private Rect[] lights;
+    private RectF[] lightDestinations;
+    private Halo[] halos;
+    private boolean[] lit;
     private float unit;
     private String model = "";
     private boolean open, full, wall, night, shift;
     private JSONObject state = new JSONObject();
     private int down = -1;
     private String lastVisual = "";
+
+    private static final class Halo {
+        final float x, y, radius;
+        final RadialGradient bloom;
+
+        Halo(JSONArray shape, boolean dark) throws Exception {
+            x = (float) shape.getDouble(0);
+            y = (float) shape.getDouble(1);
+            radius = (float) shape.getDouble(2);
+            JSONArray rgb = shape.getJSONArray(3);
+            int color = Color.rgb(rgb.getInt(0), rgb.getInt(1), rgb.getInt(2)) & 0x00ffffff;
+            bloom = new RadialGradient(x, y, radius, new int[]{
+                color | ((dark ? 182 : 150) << 24), color | ((dark ? 100 : 73) << 24),
+                color | ((dark ? 33 : 21) << 24), color
+            }, new float[]{0f, .26f, .57f, 1f}, Shader.TileMode.CLAMP);
+        }
+    }
 
     KeypadSurface(Context context, Input input, Runnable reveal, DialogPresenter showDialog) {
         super(context);
@@ -101,9 +123,16 @@ final class KeypadSurface extends FrameLayout {
             lcd = glass == null ? null : rect(glass);
             JSONArray leds = art.getJSONArray("lights");
             lights = new Rect[leds.length()];
+            lightDestinations = new RectF[leds.length()];
+            halos = new Halo[leds.length()];
+            lit = new boolean[leds.length()];
+            JSONArray glow = art.optJSONArray("halos");
             for (int i = 0; i < lights.length; i++) {
                 RectF r = rect(leds.getJSONArray(i));
                 lights[i] = new Rect((int) r.left, (int) r.top, (int) r.right, (int) r.bottom);
+                lightDestinations[i] = r;
+                JSONArray shape = glow == null ? null : glow.optJSONArray(i);
+                if (shape != null) halos[i] = new Halo(shape, night);
             }
             removeAllViews();
             JSONArray keys = art.getJSONArray("keys");
@@ -255,27 +284,31 @@ final class KeypadSurface extends FrameLayout {
         if (background == null || drawBox.isEmpty()) return;
         canvas.drawBitmap(background, bitmapCrop, drawBox, bitmapPaint);
         long time = SystemClock.uptimeMillis();
+        int checkpoint = canvas.save();
+        canvas.translate(drawBox.left, drawBox.top);
+        canvas.scale(drawBox.width() / source.width(), drawBox.height() / source.height());
         JSONArray indicators = state.optJSONArray(model.equals("Pc1550") ? "leds" : "lcd_leds");
         boolean blink = false;
-        if (indicators != null) for (int i = 0; i < lights.length; i++) {
-            String light = indicators.optString(i);
-            blink |= light.equals("Flash") || light.equals("Fast");
-            if (light.equals("On") || light.equals("Flash") && time % 1000 < 500 || light.equals("Fast") && time % 400 < 200) {
-                Rect area = lights[i];
-                if (!area.isEmpty()) {
-                    dotBounds.set(area);
-                    map(dotBounds, mapped);
-                    canvas.drawBitmap(active, area, mapped, bitmapPaint);
+        if (indicators != null) {
+            // Draw the optical spill on the case first, then each lit lens or symbol.
+            for (int i = 0; i < lights.length; i++) {
+                String light = indicators.optString(i);
+                blink |= light.equals("Flash") || light.equals("Fast");
+                lit[i] = light.equals("On") || light.equals("Flash") && time % 1000 < 500
+                    || light.equals("Fast") && time % 400 < 200;
+                Halo halo = halos[i];
+                if (lit[i] && halo != null) {
+                    haloPaint.setShader(halo.bloom);
+                    canvas.drawCircle(halo.x, halo.y, halo.radius, haloPaint);
                 }
             }
+            for (int i = 0; i < lights.length; i++) {
+                if (lit[i] && !lights[i].isEmpty())
+                    canvas.drawBitmap(active, lights[i], lightDestinations[i], bitmapPaint);
+            }
         }
-        if (lcd != null) {
-            int checkpoint = canvas.save();
-            canvas.translate(drawBox.left, drawBox.top);
-            canvas.scale(drawBox.width() / source.width(), drawBox.height() / source.height());
-            drawLcd(canvas, time);
-            canvas.restoreToCount(checkpoint);
-        }
+        if (lcd != null) drawLcd(canvas, time);
+        canvas.restoreToCount(checkpoint);
         if (down >= 0) {
             for (int i = 0; i < getChildCount(); i++) {
                 View target = getChildAt(i);

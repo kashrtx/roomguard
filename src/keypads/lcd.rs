@@ -320,9 +320,9 @@ pub fn draw(
     for (i, color) in status_colors.iter().enumerate() {
         let y = BY + 33.0 + i as f32 * 15.6;
         let c = xf.p(icon_x, y);
-        if let Some(g) = input.geometry.as_mut() { g.light(c); }
+        if let Some(g) = input.geometry.as_mut() { g.light(c, Some((xf.s(13.0), *color))); }
         let lit = view.lcd_leds[i].lit(t);
-        if lit {
+        if lit && input.geometry.is_none() {
             paint::glow(&p, c, xf.s(13.0), alpha(*color, 0.42 + 0.28 * (1.0 - l)));
             paint::glow(&p, c, xf.s(6.5), alpha(*color, 0.72));
         }

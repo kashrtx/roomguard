@@ -1,21 +1,20 @@
-//! Colours, fonts and widget styling. The look is deliberately plain and
-//! utilitarian, like the software a monitoring company runs: dark neutral
-//! panels, one green for "all good", red only for alarms, amber for trouble.
+//! Shared console typography, surfaces and semantic colors.
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, TextStyle, Visuals};
 
-pub const BG: Color32 = Color32::from_rgb(0x15, 0x17, 0x19);
-pub const PANEL: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x22);
-pub const CARD: Color32 = Color32::from_rgb(0x23, 0x27, 0x2B);
-pub const CARD_HI: Color32 = Color32::from_rgb(0x2B, 0x30, 0x35);
-pub const LINE: Color32 = Color32::from_rgb(0x34, 0x39, 0x3F);
-pub const TEXT: Color32 = Color32::from_rgb(0xE8, 0xE6, 0xE1);
-pub const MUTED: Color32 = Color32::from_rgb(0x9A, 0x9F, 0xA5);
-pub const FAINT: Color32 = Color32::from_rgb(0x69, 0x6F, 0x76);
-pub const GREEN: Color32 = Color32::from_rgb(0x3D, 0xB2, 0x72);
-pub const RED: Color32 = Color32::from_rgb(0xE0, 0x50, 0x46);
-pub const AMBER: Color32 = Color32::from_rgb(0xE6, 0xA2, 0x3C);
-pub const BLUE: Color32 = Color32::from_rgb(0x5C, 0x9C, 0xD4);
+pub const BG: Color32 = Color32::from_rgb(0x17, 0x19, 0x19);
+pub const PANEL: Color32 = Color32::from_rgb(0x1E, 0x21, 0x20);
+pub const CARD: Color32 = Color32::from_rgb(0x27, 0x2B, 0x29);
+pub const CARD_HI: Color32 = Color32::from_rgb(0x32, 0x38, 0x35);
+pub const LINE: Color32 = Color32::from_rgb(0x3B, 0x44, 0x40);
+pub const TEXT: Color32 = Color32::from_rgb(0xF3, 0xF0, 0xE8);
+pub const MUTED: Color32 = Color32::from_rgb(0xB9, 0xC0, 0xBA);
+pub const FAINT: Color32 = Color32::from_rgb(0x9E, 0xA8, 0xA0);
+pub const GREEN: Color32 = Color32::from_rgb(0xA6, 0xD6, 0xB2);
+pub const RED: Color32 = Color32::from_rgb(0xF5, 0x91, 0x85);
+pub const AMBER: Color32 = Color32::from_rgb(0xF0, 0xC1, 0x76);
+pub const SELECTED: Color32 = Color32::from_rgb(0x36, 0x49, 0x3E);
+pub const BLUE: Color32 = Color32::from_rgb(0xA2, 0xC8, 0xF1);
 
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -36,14 +35,14 @@ pub fn install(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     let mut v = Visuals::dark();
     v.panel_fill = PANEL;
-    v.window_fill = CARD;
+    v.window_fill = PANEL;
     v.extreme_bg_color = BG;
     v.faint_bg_color = CARD_HI;
-    v.window_rounding = Rounding::same(10.0);
+    v.window_rounding = Rounding::same(12.0);
     v.window_stroke = Stroke::new(1.0f32, LINE);
     v.override_text_color = Some(TEXT);
     v.hyperlink_color = BLUE;
-    v.selection.bg_fill = Color32::from_rgb(0x2C, 0x5A, 0x44);
+    v.selection.bg_fill = SELECTED;
     v.selection.stroke = Stroke::new(1.0f32, GREEN);
     v.widgets.noninteractive.bg_fill = CARD;
     v.widgets.noninteractive.weak_bg_fill = CARD;
@@ -51,10 +50,10 @@ pub fn install(ctx: &egui::Context) {
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0f32, TEXT);
     v.widgets.noninteractive.rounding = Rounding::same(6.0);
     for (w, fill) in [
-        (&mut v.widgets.inactive, Color32::from_rgb(0x2E, 0x33, 0x39)),
-        (&mut v.widgets.hovered, Color32::from_rgb(0x37, 0x3D, 0x44)),
-        (&mut v.widgets.active, Color32::from_rgb(0x40, 0x47, 0x4F)),
-        (&mut v.widgets.open, Color32::from_rgb(0x37, 0x3D, 0x44)),
+        (&mut v.widgets.inactive, Color32::from_rgb(0x2C, 0x32, 0x2F)),
+        (&mut v.widgets.hovered, Color32::from_rgb(0x39, 0x42, 0x3D)),
+        (&mut v.widgets.active, Color32::from_rgb(0x46, 0x53, 0x4A)),
+        (&mut v.widgets.open, Color32::from_rgb(0x39, 0x42, 0x3D)),
     ] {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
@@ -65,7 +64,9 @@ pub fn install(ctx: &egui::Context) {
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.interact_size.y = 26.0;
+    style.spacing.window_margin = egui::Margin::same(14.0);
+    style.spacing.menu_margin = egui::Margin::same(8.0);
+    style.spacing.interact_size.y = 29.0;
     style.spacing.slider_width = 180.0;
     style.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
     style.text_styles.insert(TextStyle::Button, FontId::proportional(14.0));
@@ -96,14 +97,14 @@ pub fn heading(text: &str) -> egui::RichText {
 }
 
 pub fn muted(text: impl Into<String>) -> egui::RichText {
-    egui::RichText::new(text.into()).color(MUTED).size(12.5)
+    egui::RichText::new(text.into()).color(MUTED).size(13.0)
 }
 
 /// A rounded card behind a block of controls.
 pub fn card() -> egui::Frame {
     egui::Frame::none()
         .fill(CARD)
-        .rounding(Rounding::same(10.0))
+        .rounding(Rounding::same(12.0))
         .stroke(Stroke::new(1.0f32, LINE))
         .inner_margin(egui::Margin::same(12.0))
 }

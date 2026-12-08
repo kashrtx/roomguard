@@ -92,9 +92,9 @@ pub fn qr(ui: &mut egui::Ui, data: &str, size: f32) {
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     ui.label(theme::heading(title));
-    ui.add_space(3.0);
+    ui.add_space(4.0);
 }
 
 impl SettingsView {
@@ -145,29 +145,39 @@ impl SettingsView {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([800.0, 580.0])
-            .min_size([680.0, 460.0])
+            .default_size([826.0, 574.0])
+            .min_size([700.0, 424.0])
+            .max_size(ctx.screen_rect().size() - egui::vec2(32.0, 64.0))
             .show(ctx, |ui| {
                 let avail_w = ui.available_width();
-                let body_w = (avail_w - 158.0).max(360.0);
-                let inner_w = (body_w - 20.0).max(320.0);
+                let nav_w = 146.0;
+                let body_w = (avail_w - nav_w - 26.0).max(400.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(136.0);
-                        let installer_tab = installer_open.then_some("Installer");
-                        for (i, name) in TABS.into_iter().chain(installer_tab).enumerate() {
+                        ui.set_width(nav_w);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for i in [0, 1, 2, 3, 4, 6, 8, 5, 7, 9] {
+                            if i == INSTALLER_TAB as usize && !installer_open {
+                                continue;
+                            }
+                            let name = TABS.get(i).copied().unwrap_or("Installer");
                             if network_keypad && !matches!(i, 2 | 3 | 5 | 7 | 8) {
                                 continue;
+                            }
+                            if i == 5 || i == INSTALLER_TAB as usize {
+                                ui.add_space(7.0);
+                                ui.separator();
+                                ui.add_space(4.0);
                             }
                             let selected = self.tab == i as u8;
                             let btn = egui::Button::new(
                                 RichText::new(name)
                                     .font(if selected { theme::semi(13.5) } else { theme::regular(13.5) })
-                                    .color(if selected { Color32::WHITE } else { theme::MUTED }),
+                                    .color(if selected { theme::TEXT } else { theme::MUTED }),
                             )
-                            .fill(if selected { Color32::from_rgb(0x2C, 0x5A, 0x44) } else { Color32::TRANSPARENT })
-                            .stroke(if selected { egui::Stroke::new(1.0f32, theme::GREEN) } else { egui::Stroke::NONE })
-                            .min_size(egui::vec2(132.0, 28.0));
+                            .selected(selected)
+                            .rounding(8.0)
+                            .min_size(egui::vec2(nav_w, 32.0));
                             if ui.add(btn).clicked() {
                                 if self.tab != i as u8 {
                                     self.home_ui.close_popups();
@@ -180,11 +190,17 @@ impl SettingsView {
                         }
                     });
                     ui.separator();
+                    ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.set_width(body_w);
                         ui.set_max_width(body_w);
-                        egui::ScrollArea::vertical().id_salt("settings-body").auto_shrink([false, false]).show(ui, |ui| {
+                        let tab_label = TABS.get(usize::from(self.tab)).copied().unwrap_or("Installer");
+                        ui.heading(tab_label);
+                        ui.add_space(4.0);
+                        ui.separator();
+                        egui::ScrollArea::vertical().id_salt(("settings-body", self.tab)).auto_shrink([false, false]).show(ui, |ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            let inner_w = (body_w - 14.0).max(380.0);
                             ui.set_width(inner_w);
                             ui.set_max_width(inner_w);
                             match self.tab {
@@ -254,12 +270,14 @@ impl SettingsView {
             }
             if ui.button("Generate pairing code").clicked() { engine.lan.invite(); }
             if let Some((code, seconds)) = display.invite {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::muted(format!("One use · {seconds}s left")));
-                    if ui.button("Copy code").clicked() { ui.ctx().copy_text(code.clone()); }
+                theme::card().show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).monospace().size(34.0).color(theme::GREEN));
+                        if ui.button("Copy code").clicked() { ui.ctx().copy_text(code.clone()); }
+                    });
+                    ui.label(theme::muted(format!("Single use · Expires in {seconds}s")));
+                    ui.label("Enter the code on the other keypad, then approve it here.");
                 });
-                ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).monospace().size(32.0).strong());
-                ui.label(theme::muted("Enter these six digits on the other keypad, then approve it here."));
             }
             if !display.seeking.is_empty() {
                 section(ui, "Looking for a host");

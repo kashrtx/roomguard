@@ -24,15 +24,9 @@ pub struct OperatorView {
 
 impl OperatorView {
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &View, engine: &EngineHandle, operator_name: &str, phone_on: bool) {
-        ui.horizontal(|ui| {
-            ui.label(theme::heading("Monitoring center"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if phone_on {
-                    super::chip(ui, "Phone alerts on", theme::GREEN);
-                } else {
-                    super::chip(ui, "Phone alerts off", theme::FAINT);
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            super::chip(ui, if phone_on { "Phone alerts on" } else { "Phone alerts off" },
+                if phone_on { theme::GREEN } else { theme::MUTED });
         });
         ui.add_space(4.0);
         if let Some(call) = &view.call {
@@ -50,7 +44,7 @@ impl OperatorView {
                 ui.set_max_width(ui.available_width());
                 if view.chat.is_empty() {
                     ui.label(theme::muted(format!(
-                        "Nothing yet. When the panel reports an alarm, {} at RoomGuard Central messages you here and calls you to check that you're okay.",
+                        "Alarm messages and calls from {} at RoomGuard Central appear here.",
                         operator_name
                     )));
                 }
@@ -70,8 +64,12 @@ impl OperatorView {
             });
         ui.horizontal(|ui| {
             if !view.notify_status.is_empty() {
-                ui.add(egui::Label::new(theme::muted(view.notify_status.clone())).truncate())
-                    .on_hover_text(&view.notify_status);
+                let width = (ui.available_width() - 60.0).max(40.0);
+                ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
+                    ui.set_max_width(width);
+                    ui.add(egui::Label::new(theme::muted(&view.notify_status)).truncate())
+                        .on_hover_text(&view.notify_status);
+                });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !view.chat.is_empty() && ui.small_button("Clear").clicked() {

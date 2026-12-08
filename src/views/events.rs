@@ -40,16 +40,16 @@ fn passes(filter: u8, k: EvKind) -> bool {
 
 impl EventsView {
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &View, engine: &EngineHandle) {
-        ui.label(theme::heading("History"));
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["All", "Alarms", "Arming", "Troubles", "Camera"].iter().enumerate() {
-                if ui.selectable_label(self.filter == i as u8, *name).clicked() {
-                    self.filter = i as u8;
+        let filters = ["All events", "Alarms", "Arming", "Troubles", "Camera"];
+        egui::ComboBox::from_id_salt("history-filter")
+            .width(148.0)
+            .selected_text(filters[usize::from(self.filter)])
+            .show_ui(ui, |ui| {
+                for (i, name) in filters.iter().enumerate() {
+                    ui.selectable_value(&mut self.filter, i as u8, *name);
                 }
-            }
-        });
-        ui.add_space(4.0);
+            });
+        ui.add_space(5.0);
         let h = (ui.available_height() - 32.0).max(120.0);
         // Only the rows on screen are drawn, so a full history costs no more
         // each frame than a short one. Before, every row was laid out and its
@@ -65,12 +65,18 @@ impl EventsView {
                 for ev in &rows[range] {
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, ROW_H), egui::Sense::hover());
                     let p = ui.painter_at(rect);
+                    if resp.hovered() {
+                        p.rect_filled(rect, 6.0, theme::CARD);
+                    }
                     let bar = egui::Rect::from_min_max(
                         egui::pos2(rect.left() + 1.0, rect.top() + 4.0),
                         egui::pos2(rect.left() + 4.0, rect.bottom() - 6.0),
                     );
                     p.rect_filled(bar, 1.5, kind_color(ev.kind));
-                    p.text(egui::pos2(rect.left() + 12.0, rect.top() + 3.0), egui::Align2::LEFT_TOP, &ev.text, theme::regular(13.0), theme::TEXT);
+                    let mut title = egui::text::LayoutJob::simple_singleline(ev.text.clone(), theme::regular(13.0), theme::TEXT);
+                    title.wrap.max_width = (row_w - 22.0).max(40.0);
+                    title.wrap.max_rows = 1;
+                    p.galley(egui::pos2(rect.left() + 12.0, rect.top() + 3.0), p.layout_job(title), theme::TEXT);
                     p.text(
                         egui::pos2(rect.left() + 12.0, rect.top() + 21.0),
                         egui::Align2::LEFT_TOP,
@@ -84,7 +90,7 @@ impl EventsView {
         if rows.is_empty() {
             ui.label(theme::muted("Nothing here yet."));
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if self.confirm_clear {
                 ui.label("Clear history?");
                 if ui.small_button("Yes, clear it").clicked() {

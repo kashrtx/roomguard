@@ -104,6 +104,14 @@ enum Icon {
     Moon,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    Zones,
+    Activity,
+}
+
+const WIDE_LAYOUT: f32 = 1280.0;
+
 pub struct RoomGuardApp {
     cfg: AppConfig,
     engine: EngineHandle,
@@ -126,6 +134,7 @@ pub struct RoomGuardApp {
     closing: bool,
     shut: bool,
     right_tab: u8,
+    compact_dock: Option<Dock>,
     saw_call: bool,
     update_dismissed: bool,
     want_restart: bool,
@@ -145,8 +154,9 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
     let resp = resp.on_hover_text(tip);
     let hovered = resp.hovered();
     let p = ui.painter();
-    let bg = if hovered { theme::CARD_HI } else { theme::BG };
-    if hovered {
+    let emphasis = ui.ctx().animate_bool_responsive(resp.id, hovered || resp.has_focus());
+    let bg = paint::mix(theme::BG, theme::CARD_HI, emphasis);
+    if emphasis > 0.0 {
         p.rect_filled(rect, 8.0, bg);
     }
     let c = rect.center();
@@ -223,6 +233,7 @@ impl RoomGuardApp {
             closing: false,
             shut: false,
             right_tab,
+            compact_dock: None,
             saw_call: false,
             update_dismissed: false,
             want_restart: false,
@@ -295,80 +306,73 @@ impl RoomGuardApp {
     }
 
     fn top_bar(&mut self, ctx: &egui::Context, view: &View, layout_locked: bool, changed: &mut bool) {
+        let compact = ctx.screen_rect().width() < WIDE_LAYOUT;
+        let network_keypad = self.engine.lan.mode == crate::lan::Mode::Keypad;
         egui::TopBottomPanel::top("top-bar")
-            .exact_height(56.0)
+            .exact_height(62.0)
             .frame(egui::Frame::none().fill(theme::BG).inner_margin(egui::Margin::symmetric(16.0, 0.0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     brand(ui);
-                    ui.add_space(14.0);
-                    let col = views::status_color(view.status);
-                    let controls_width = if layout_locked || self.cfg.ui.keypad_only { 225.0 } else { 490.0 };
-                    let max_w = (ui.available_width() - controls_width).max(160.0);
-                    egui::Frame::none()
-                        .fill(col.gamma_multiply(0.14))
-                        .rounding(16.0)
-                        .inner_margin(egui::Margin::symmetric(12.0, 5.0))
-                        .show(ui, |ui| {
-                            ui.set_max_width(max_w);
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 4.5, col);
-                                ui.label(RichText::new(&view.status_title).font(theme::semi(14.0)).color(col));
-                                if view.panel_link != crate::home_assistant::PanelLink::Independent && !view.physical_unavailable {
-                                    let badge = if view.panel_link == crate::home_assistant::PanelLink::TwoWay {
-                                        "Two-way panel"
-                                    } else {
-                                        "Linked panel"
-                                    };
-                                    ui.label(theme::muted(badge));
-                                }
-                                if view.armed && self.cfg.operator.quiet_intrusion && self.engine.lan.mode != crate::lan::Mode::Keypad {
-                                    ui.label(theme::muted("Quiet intrusion"));
-                                }
-                                if !view.status_detail.is_empty() {
-                                    ui.add(egui::Label::new(RichText::new(&view.status_detail).color(theme::MUTED).size(13.0)).truncate());
-                                }
-                                if let Some((false, err)) = &view.home.service_notice {
-                                    ui.add(egui::Label::new(RichText::new(format!("· {}", err)).color(theme::AMBER).size(12.5)).truncate())
-                                        .on_hover_text(err);
-                                }
-                                if view.ha_external_siren {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new("Silence").size(12.0).color(Color32::WHITE))
-                                                .fill(theme::RED.gamma_multiply(0.85)),
-                                        )
-                                        .on_hover_text("Silence RoomGuard's siren and turn OFF linked Home Assistant siren outputs")
-                                        .clicked()
-                                    {
-                                        self.engine.send(EngineMsg::SilenceHaSiren);
-                                    }
-                                }
-                            });
+                    ui.add_space(12.0);
+                    let reserve = if layout_locked || self.cfg.ui.keypad_only {
+                        270.0
+                    } else if compact {
+                        540.0
+                    } else {
+                        530.0
+                    };
+                    let status_width = (ui.available_width() - reserve).clamp(206.0, 390.0);
+                    ui.allocate_ui_with_layout(egui::vec2(status_width, 40.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_max_width(status_width);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let color = views::status_color(view.status);
+                        ui.horizontal(|ui| {
+                            let (light, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            if view.bell || view.status == StatusKind::Entry {
+                                paint::glow(ui.painter(), light.center(), 10.0, paint::alpha(color, 0.42));
+                            }
+                            ui.painter().circle_filled(light.center(), 3.5, color);
+                            ui.add(egui::Label::new(RichText::new(&view.status_title).font(theme::semi(15.0)).color(color)).truncate())
+                                .on_hover_text(&view.status_title);
                         });
+                        let mut detail = Vec::new();
+                        if view.panel_link != crate::home_assistant::PanelLink::Independent && !view.physical_unavailable {
+                            detail.push(if view.panel_link == crate::home_assistant::PanelLink::TwoWay { "Two-way panel" } else { "Linked panel" });
+                        }
+                        if view.armed && self.cfg.operator.quiet_intrusion && !network_keypad {
+                            detail.push("Quiet intrusion");
+                        }
+                        if !view.status_detail.is_empty() {
+                            detail.push(&view.status_detail);
+                        }
+                        if let Some((false, err)) = &view.home.service_notice {
+                            detail.insert(0, err);
+                        }
+                        if !detail.is_empty() {
+                            let detail = detail.join(" · ");
+                            ui.add(egui::Label::new(theme::muted(&detail)).truncate()).on_hover_text(detail);
+                        }
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if layout_locked {
                             let message = if view.following_panel { "Layout locked · Disarm at panel" } else { "Layout locked · Disarm to unlock" };
                             ui.label(RichText::new(message).color(theme::AMBER));
-                            return;
-                        }
-                        if self.cfg.ui.keypad_only {
-                            if ui.add_sized([140.0, 34.0], egui::Button::new("Exit keypad view")).clicked() {
+                        } else if self.cfg.ui.keypad_only {
+                            if ui.button("Exit keypad view").clicked() {
                                 self.cfg.ui.keypad_only = false;
                                 *changed = true;
                             }
-                            return;
-                        }
-                        if icon_button(ui, Icon::Gear, "Settings").clicked() {
-                            self.settings.open = !self.settings.open;
-                        }
-                        let layout_menu = ui.scope(|ui| {
-                            ui.spacing_mut().interact_size.y = 34.0;
+                        } else {
+                            if icon_button(ui, Icon::Gear, "Settings").clicked() {
+                                self.settings.open = !self.settings.open;
+                            }
                             ui.menu_button("Layout", |ui| {
                                 let prefs = &mut self.cfg.ui;
                                 *changed |= ui.checkbox(&mut prefs.show_camera_sidebar, "Camera & zones").changed();
-                                *changed |= ui.checkbox(&mut prefs.show_monitoring_sidebar, "Monitoring & history").changed();
+                                if !network_keypad {
+                                    *changed |= ui.checkbox(&mut prefs.show_monitoring_sidebar, "Monitoring & history").changed();
+                                }
                                 ui.separator();
                                 *changed |= ui.checkbox(&mut prefs.lock_layout_while_armed, "Lock keypad view when armed").changed();
                                 if ui.button("Keypad only").clicked() {
@@ -377,68 +381,101 @@ impl RoomGuardApp {
                                     *changed = true;
                                     ui.close_menu();
                                 }
-                            }).response
-                        }).inner;
-                        layout_menu.on_hover_text("Show or hide the sidebars");
-                        let on = self.cfg.ui.lights_on;
-                        let tip = if on { "Turn the room lights off" } else { "Turn the room lights on" };
-                        if icon_button(ui, if on { Icon::Sun } else { Icon::Moon }, tip).clicked() {
-                            self.cfg.ui.lights_on = !on;
-                            *changed = true;
-                        }
-                        ui.add_space(6.0);
-                        let cover_open = match view.model {
-                            Model::Pc1550 => self.cfg.ui.door_open_1550,
-                            Model::Pc1832 => self.cfg.ui.door_open_5500,
-                            Model::Vista20p => self.cfg.ui.door_open_6160,
-                        };
-                        let cover_label = if cover_open { "Close cover" } else { "Open cover" };
-                        if ui.button(RichText::new(cover_label).size(12.5)).clicked() {
-                            match view.model {
-                                Model::Pc1550 => self.cfg.ui.door_open_1550 = !self.cfg.ui.door_open_1550,
-                                Model::Pc1832 => self.cfg.ui.door_open_5500 = !self.cfg.ui.door_open_5500,
-                                Model::Vista20p => self.cfg.ui.door_open_6160 = !self.cfg.ui.door_open_6160,
+                            });
+                            let on = self.cfg.ui.lights_on;
+                            let tip = if on { "Turn the room lights off" } else { "Turn the room lights on" };
+                            if icon_button(ui, if on { Icon::Sun } else { Icon::Moon }, tip).clicked() {
+                                self.cfg.ui.lights_on = !on;
+                                *changed = true;
                             }
-                            self.audio.send(AudioCmd::Click);
-                            *changed = true;
-                        }
-                        ui.add_space(6.0);
-                        if self.engine.lan.mode == crate::lan::Mode::Keypad {
-                            ui.label(theme::muted("Network keypad"));
-                            return;
-                        }
-                        let protected = view.protection_active();
-                        let resp = ui
-                            .add_enabled_ui(!protected, |ui| {
-                                if ui.selectable_label(self.cfg.model == Model::Vista20p, "Voice keypad").clicked() && self.cfg.model != Model::Vista20p {
-                                    self.cfg.model = Model::Vista20p;
-                                    *changed = true;
+                            let cover = match view.model {
+                                Model::Pc1550 => &mut self.cfg.ui.door_open_1550,
+                                Model::Pc1832 => &mut self.cfg.ui.door_open_5500,
+                                Model::Vista20p => &mut self.cfg.ui.door_open_6160,
+                            };
+                            if ui.button(if *cover { "Close cover" } else { "Open cover" }).clicked() {
+                                *cover = !*cover;
+                                self.audio.send(AudioCmd::Click);
+                                *changed = true;
+                            }
+                            if !network_keypad {
+                                self.model_control(ui, view, compact, changed);
+                            } else if !compact {
+                                ui.label(theme::muted("Network keypad"));
+                            }
+                            if compact {
+                                for (dock, label, visible) in [
+                                    (Dock::Activity, "Activity", self.cfg.ui.show_monitoring_sidebar && !network_keypad),
+                                    (Dock::Zones, "Zones", self.cfg.ui.show_camera_sidebar),
+                                ] {
+                                    if visible && ui.selectable_label(self.compact_dock == Some(dock), label).clicked() {
+                                        self.compact_dock = (self.compact_dock != Some(dock)).then_some(dock);
+                                    }
                                 }
-                                if ui.selectable_label(self.cfg.model == Model::Pc1832, "LCD keypad").clicked() && self.cfg.model != Model::Pc1832 {
-                                    self.cfg.model = Model::Pc1832;
-                                    *changed = true;
-                                }
-                                if ui.selectable_label(self.cfg.model == Model::Pc1550, "LED keypad").clicked() && self.cfg.model != Model::Pc1550 {
-                                    self.cfg.model = Model::Pc1550;
-                                    *changed = true;
-                                }
-                            })
-                            .response;
-                        if protected {
-                            resp.on_disabled_hover_text("Disarm or clear the active alarm to switch panels");
+                            }
                         }
                     });
                 });
             });
+        if view.ha_external_siren {
+            egui::TopBottomPanel::top("external-siren")
+                .frame(egui::Frame::none().fill(paint::mix(theme::PANEL, theme::RED, 0.12))
+                    .inner_margin(egui::Margin::symmetric(16.0, 7.0)))
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Home Assistant siren is active").color(theme::RED));
+                        if views::accent_button(ui, "Silence siren", theme::RED).clicked() {
+                            self.engine.send(EngineMsg::SilenceHaSiren);
+                        }
+                    });
+                });
+        }
+    }
+
+    fn model_control(&mut self, ui: &mut egui::Ui, view: &View, compact: bool, changed: &mut bool) {
+        let models = [
+            (Model::Pc1550, "LED keypad"),
+            (Model::Pc1832, "LCD keypad"),
+            (Model::Vista20p, "Voice keypad"),
+        ];
+        let previous = self.cfg.model;
+        let protected = view.protection_active();
+        ui.add_enabled_ui(!protected, |ui| {
+            if compact {
+                let label = models.iter().find(|(model, _)| *model == previous).map_or("Keypad", |(_, label)| *label);
+                ui.menu_button(label, |ui| {
+                    for (model, label) in models {
+                        if ui.selectable_value(&mut self.cfg.model, model, label).clicked() {
+                            ui.close_menu();
+                        }
+                    }
+                });
+            } else {
+                egui::Frame::none().fill(theme::PANEL).rounding(9.0).inner_margin(egui::Margin::same(3.0)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for (model, label) in models.into_iter().rev() {
+                        let selected = self.cfg.model == model;
+                        if ui.add(egui::Button::new(label)
+                            .fill(if selected { theme::SELECTED } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::NONE)).clicked()
+                        {
+                            self.cfg.model = model;
+                        }
+                    }
+                });
+            }
+        }).response.on_disabled_hover_text("Disarm or clear the active alarm to switch panels");
+        *changed |= previous != self.cfg.model;
     }
 
     fn network_zones(&mut self, ctx: &egui::Context, view: &View, changed: &mut bool) {
-        let width = (ctx.screen_rect().width() * 0.31).clamp(180.0, 330.0);
+        let width = (ctx.screen_rect().width() * 0.23).clamp(270.0, 328.0);
         egui::SidePanel::left("network-zones").exact_width(width).resizable(false)
             .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::same(12.0)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.label(theme::heading("Host zones"));
+                    ui.add_space(5.0);
                     for zone in &view.zones {
                         if zone.kind == crate::engine::types::ZoneKind::Null { continue; }
                         let (status, color) = if zone.alarm { ("Alarm", theme::RED) }
@@ -446,9 +483,17 @@ impl RoomGuardApp {
                         else if zone.bypassed { ("Bypassed", theme::AMBER) }
                         else if zone.open { ("Open", theme::AMBER) }
                         else { ("Closed", theme::GREEN) };
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("{:02}  {}", zone.num, zone.label));
-                            ui.label(RichText::new(status).color(color));
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{:02}", zone.num)).color(theme::MUTED).size(12.0));
+                            let name_width = (ui.available_width() - 83.0).max(60.0);
+                            ui.allocate_ui(egui::vec2(name_width, 0.0), |ui| {
+                                ui.set_max_width(name_width);
+                                ui.add(egui::Label::new(&zone.label).truncate()).on_hover_text(&zone.label);
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                views::chip(ui, status, color);
+                            });
                         });
                     }
                     if self.cfg.lan.share_camera && self.cfg.camera.enabled {
@@ -460,7 +505,7 @@ impl RoomGuardApp {
     }
 
     fn left_panel(&mut self, ctx: &egui::Context, view: &View, changed: &mut bool) {
-        let panel_w = 404.0;
+        let panel_w = (ctx.screen_rect().width() * 0.23).clamp(288.0, 352.0);
         let inner_w = panel_w - 24.0;
         egui::SidePanel::left("left-panel")
             .exact_width(panel_w)
@@ -491,7 +536,7 @@ impl RoomGuardApp {
     }
 
     fn right_panel(&mut self, ctx: &egui::Context, view: &View) {
-        let panel_w = 356.0;
+        let panel_w = (ctx.screen_rect().width() * 0.205).clamp(262.0, 320.0);
         let inner_w = panel_w - 24.0;
         egui::SidePanel::right("right-panel")
             .exact_width(panel_w)
@@ -507,19 +552,13 @@ impl RoomGuardApp {
                         }
                     }
                 });
-                ui.add_space(6.0);
-                let h = ui.available_height();
-                theme::card().show(ui, |ui| {
-                    let cw = (inner_w - 24.0).max(200.0);
-                    ui.set_width(cw);
-                    ui.set_max_width(cw);
-                    ui.set_height((h - 28.0).max(200.0));
-                    if self.right_tab == 0 {
-                        self.operator_view.ui(ui, view, &self.engine, &self.cfg.operator.operator_name, self.cfg.operator.phone_alerts);
-                    } else {
-                        self.events_view.ui(ui, view, &self.engine);
-                    }
-                });
+                ui.add_space(10.0);
+                ui.separator();
+                if self.right_tab == 0 {
+                    self.operator_view.ui(ui, view, &self.engine, &self.cfg.operator.operator_name, self.cfg.operator.phone_alerts);
+                } else {
+                    self.events_view.ui(ui, view, &self.engine);
+                }
             });
     }
 
@@ -552,7 +591,12 @@ impl RoomGuardApp {
                 .show(ui, |ui| {
                     ui.set_width(width - 24.0);
                     ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&text).color(theme::TEXT)).truncate());
+                        let actions = match kind { 1 => 225.0, 2 => 174.0, _ => 0.0 };
+                        let label_width = (ui.available_width() - actions).max(80.0);
+                        ui.allocate_ui(egui::vec2(label_width, 0.0), |ui| {
+                            ui.set_max_width(label_width);
+                            ui.add(egui::Label::new(RichText::new(&text).color(theme::TEXT)).truncate()).on_hover_text(&text);
+                        });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match (kind, &state) {
                             (1, UpdateState::Available(rel)) => {
                                 if ui.button("Later").clicked() {
@@ -626,28 +670,18 @@ impl RoomGuardApp {
         let rect = ui.max_rect();
         let p = ui.painter().clone();
         let l = self.lights;
-        // Painted plaster wall gradient + subtle overhead room light glow
-        paint::grad_rrect(
-            &p,
-            rect,
-            0.0,
-            paint::dim(Color32::from_rgb(0xD8, 0xD2, 0xC5), l),
-            paint::dim(Color32::from_rgb(0xC2, 0xBB, 0xAC), l),
-            Some(Stroke::NONE),
-        );
+        let top = paint::mix(Color32::from_rgb(31, 35, 33), Color32::from_rgb(228, 223, 211), l);
+        let bottom = paint::mix(Color32::from_rgb(19, 22, 21), Color32::from_rgb(192, 186, 171), l);
+        paint::grad_rrect(&p, rect, 0.0, top, bottom, None);
         if l > 0.02 {
-            paint::glow(&p, Pos2::new(rect.center().x, rect.top() - 60.0), rect.width() * 0.85, paint::alpha(Color32::WHITE, 0.11 * l));
+            paint::glow(&p, rect.center_top() + egui::vec2(0.0, rect.height() * 0.30),
+                rect.width().max(rect.height()) * 0.73, paint::alpha(Color32::WHITE, 0.36 * l));
         }
-        // Wall baseboard trim
-        let base = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 20.0), rect.right_bottom());
-        paint::grad_rrect(&p, base, 0.0, paint::dim(Color32::from_rgb(0xEA, 0xE7, 0xE0), l), paint::dim(Color32::from_rgb(0xBC, 0xB7, 0xAD), l), Some(Stroke::NONE));
-        p.line_segment([base.left_top(), base.right_top()], Stroke::new(1.0f32, paint::dim(Color32::from_rgb(0xAA, 0xA4, 0x99), l)));
-
         let banner = if keypad_only { 0.0 } else { self.update_banner(ui.ctx(), rect, self.can_restart(view)) };
-        let bottom_margin = if keypad_only { 15.0 } else { 56.0 };
+        let footer = if keypad_only { 7.0 } else { 42.0 };
         let area = Rect::from_min_max(
-            Pos2::new(rect.left() + 5.0, rect.top() + banner + 5.0),
-            Pos2::new(rect.right() - 5.0, rect.bottom() - bottom_margin),
+            Pos2::new(rect.left() + 8.0, rect.top() + banner + 10.0),
+            Pos2::new(rect.right() - 8.0, rect.bottom() - footer),
         );
         let toggled = match view.model {
             Model::Pc1550 => keypads::classic::draw(ui, area, view, &mut self.input, &self.engine, &self.audio, l, t),
@@ -665,35 +699,45 @@ impl RoomGuardApp {
         }
 
         if !keypad_only {
-            self.wall_hints(&p, rect, view);
+            self.wall_footer(ui, rect, view);
         }
         if view.bell {
             let a = ((t * 3.5).sin() * 0.5 + 0.5) as f32;
-            p.rect_stroke(rect.shrink(4.0), 0.0, Stroke::new(8.0f32, paint::alpha(theme::RED, 0.25 + 0.45 * a)));
+            p.rect_stroke(rect.shrink(1.5), 0.0, Stroke::new(3.0, paint::alpha(theme::RED, 0.55 + 0.38 * a)));
         }
     }
 
-    fn wall_hints(&self, p: &egui::Painter, rect: Rect, view: &View) {
-        let caption = match view.model {
-            Model::Pc1550 => "RmG Classic LED Keypad  \u{00b7}  PC1550 compatible  \u{00b7}  Click cover to swing open/closed",
-            Model::Pc1832 => "GuardSeries LCD Keypad  \u{00b7}  PC1832 compatible  \u{00b7}  Click cover to flip open/closed",
-            Model::Vista20p => "VistaGuard Voice LCD Keypad  \u{00b7}  Vista 20P compatible  \u{00b7}  Click cover to flip open/closed",
+    fn wall_footer(&self, ui: &mut egui::Ui, rect: Rect, view: &View) {
+        let (label, keys) = match view.model {
+            Model::Pc1550 => ("Classic LED", "Use 0–9, * and #. Hold F, A or P for an emergency key."),
+            Model::Pc1832 => ("GuardSeries LCD", "Use 0–9, * and #. Use the arrows to scroll and F1–F5 for function keys. Hold F, A or P for an emergency key."),
+            Model::Vista20p => ("VistaGuard Voice", "Enter your code, then 1 for Off, 2 for Away, 3 for Stay or 9 for Chime. Press # then * to hear status. Hold F, P or A for an emergency key."),
         };
-        let keys_hint = match view.model {
-            Model::Pc1550 => "Keyboard: 0-9, *, #  \u{00b7}  Hold and release F, A or P for emergency keys",
-            Model::Pc1832 => "Keyboard: 0-9, *, #  \u{00b7}  Arrows scroll  \u{00b7}  F1-F5 function keys  \u{00b7}  Hold and release F, A or P",
-            Model::Vista20p => "Commands: [Code]+1 OFF, +2 AWAY, +3 STAY, +9 CHIME  \u{00b7}  # + * speaks status  \u{00b7}  Hold and release F, P or A",
-        };
-        // While a menu or delay is running, say what the keypad is waiting for.
-        let hint: &str = if view.hint.is_empty() { keys_hint } else { view.hint.as_str() };
-        let ink = paint::dim(Color32::from_rgb(0x5E, 0x58, 0x4E), self.lights.max(0.75));
-        let max_text_w = (rect.width() - 32.0).max(160.0);
-        let cap_galley = p.fonts(|f| f.layout(caption.to_string(), theme::semi(12.0), ink, max_text_w));
-        let hint_galley = p.fonts(|f| f.layout(hint.to_string(), theme::regular(11.0), paint::alpha(ink, 0.85), max_text_w));
-        let hint_y = rect.bottom() - 25.0 - hint_galley.size().y;
-        let cap_y = hint_y - 3.0 - cap_galley.size().y;
-        p.galley(Pos2::new(rect.center().x - cap_galley.size().x * 0.5, cap_y), cap_galley, ink);
-        p.galley(Pos2::new(rect.center().x - hint_galley.size().x * 0.5, hint_y), hint_galley, paint::alpha(ink, 0.85));
+        let bar = Rect::from_min_max(rect.left_bottom() - egui::vec2(0.0, 37.0), rect.right_bottom());
+        let fill = theme::PANEL;
+        let ink = theme::TEXT;
+        ui.painter().rect_filled(bar, 0.0, fill);
+        ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, paint::mix(fill, ink, 0.19)));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(12.0, 3.0))), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new(label).font(theme::semi(12.0)).color(ink));
+                if !view.hint.is_empty() {
+                    let max = (ui.available_width() - 82.0).max(32.0);
+                    ui.allocate_ui(egui::vec2(max, 24.0), |ui| {
+                        ui.set_max_width(max);
+                        ui.add(egui::Label::new(RichText::new(&view.hint).color(ink).size(12.0)).truncate())
+                            .on_hover_text(&view.hint);
+                    });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button(RichText::new("Keys").size(12.0).color(ink), |ui| {
+                        ui.set_max_width(290.0);
+                        ui.label(theme::heading("Keyboard shortcuts"));
+                        ui.label(keys);
+                    });
+                });
+            });
+        });
     }
 
     fn close_prompt(&mut self, ctx: &egui::Context, view: &View, layout_locked: bool) {
@@ -928,6 +972,7 @@ impl RoomGuardApp {
         if view.call.is_some() && !self.saw_call {
             self.saw_call = true;
             self.right_tab = 0;
+            self.compact_dock = Some(Dock::Activity);
         } else if view.call.is_none() {
             self.saw_call = false;
         }
@@ -954,7 +999,11 @@ impl RoomGuardApp {
             });
         }
         let keypad_only = layout_locked || self.cfg.ui.keypad_only;
-        if !keypad_only && self.cfg.ui.show_camera_sidebar {
+        let wide = ctx.screen_rect().width() >= WIDE_LAYOUT;
+        if wide || keypad_only {
+            self.compact_dock = None;
+        }
+        if !keypad_only && self.cfg.ui.show_camera_sidebar && (wide || self.compact_dock == Some(Dock::Zones)) {
             if self.engine.lan.mode == crate::lan::Mode::Keypad {
                 self.network_zones(ctx, &view, &mut changed);
             } else {
@@ -963,7 +1012,8 @@ impl RoomGuardApp {
         } else {
             self.camera_view.draw = views::camera::Draw::Off;
         }
-        if !keypad_only && self.cfg.ui.show_monitoring_sidebar && self.engine.lan.mode != crate::lan::Mode::Keypad {
+        if !keypad_only && self.cfg.ui.show_monitoring_sidebar && self.engine.lan.mode != crate::lan::Mode::Keypad
+            && (wide || self.compact_dock == Some(Dock::Activity)) {
             self.right_panel(ctx, &view);
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::BG)).show(ctx, |ui| {

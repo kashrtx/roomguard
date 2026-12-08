@@ -111,8 +111,7 @@ impl SetupView {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if self.step + 1 == STEPS { "Start RoomGuard" } else { "Next" };
-                        let button = egui::Button::new(RichText::new(label).font(theme::semi(14.0)).color(Color32::WHITE))
-                            .fill(theme::GREEN.gamma_multiply(0.85));
+                        let button = super::primary(label, theme::GREEN);
                         if ui.add_enabled(next_ok, button).clicked() && self.advance(cfg, changed, engine, cam) {
                             finished = true;
                         }
@@ -226,7 +225,7 @@ impl SetupView {
             for (idx, (model, name, subtitle, lines)) in options.iter().enumerate() {
                 let col_ui = &mut cols[idx];
                 let selected = self.model == *model;
-                let fill = if selected { Color32::from_rgb(0x20, 0x38, 0x2D) } else { theme::CARD_HI };
+                let fill = if selected { theme::SELECTED } else { theme::CARD };
                 let stroke = if selected { theme::GREEN } else { theme::LINE };
                 let resp = egui::Frame::none()
                     .fill(fill)

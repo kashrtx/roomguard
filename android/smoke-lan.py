@@ -17,8 +17,6 @@ import threading
 import sys
 import xml.etree.ElementTree as ET
 
-from PIL import Image
-
 base = Path.cwd()
 results = base / 'qa-results'
 results.mkdir(exist_ok=True)
@@ -50,11 +48,13 @@ def screenshot():
     return subprocess.check_output(['import', '-window', 'root', 'png:-'], env=env)
 
 
-def desktop_word(name):
+def desktop_word(name, case_sensitive=False):
     raw = subprocess.check_output(['tesseract','stdin','stdout','--psm','11','tsv'],
                                   input=screenshot(), env=env, stderr=subprocess.DEVNULL)
     for row in csv.DictReader(io.StringIO(raw.decode()), delimiter='\t'):
-        if row['text'].casefold() == name.casefold():
+        content = row['text']
+        matches = content == name if case_sensitive else content.casefold() == name.casefold()
+        if matches:
             x, y, width, height = (int(row[k]) for k in ('left','top','width','height'))
             return x + width // 2, y + height // 2
     return None
@@ -66,12 +66,7 @@ def click_desktop(point):
 
 
 def approval_button():
-    image = Image.open(io.BytesIO(screenshot())).convert('RGB')
-    coordinates = [(x, y) for y in range(135, min(800, image.height), 3)
-                   for x in range(0, image.width, 4) if image.getpixel((x,y)) == (57,157,103)]
-    if len(coordinates) > 30:
-        return tuple(sum(point[i] for point in coordinates) // len(coordinates) for i in range(2))
-    return None
+    return desktop_word("Approve", case_sensitive=True)
 
 
 def elements():
