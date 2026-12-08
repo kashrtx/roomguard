@@ -2472,7 +2472,10 @@ impl Panel {
                 if iv > 0 {
                     if let Some(((st, _), dur)) = self.ha_arming_started.zip(self.ha_arming_expected) {
                         let rem = (st + dur).saturating_duration_since(now);
-                        let left = (rem.as_millis().saturating_add(999) / 1000) as u64;
+                        if rem.is_zero() {
+                            return plain(head, "Finishing arming");
+                        }
+                        let left = rem.as_nanos().div_ceil(1_000_000_000) as u64;
                         let shown = if iv == 1 { left } else { ((left + iv - 1) / iv) * iv };
                         return plain(head, &format!("May Exit Now {:02}", shown.min(99)));
                     }
@@ -2492,7 +2495,7 @@ impl Panel {
         // Exit delay
         if let Some(ex) = &self.exit {
             let rem = (ex.started + ex.dur).saturating_duration_since(now);
-            let left = (rem.as_millis().saturating_add(999) / 1000) as u64;
+            let left = rem.as_nanos().div_ceil(1_000_000_000) as u64;
             let head = match ex.how {
                 ArmHow::StayKey if self.vista_night => "ARMED NIGHT-STAY",
                 ArmHow::StayKey => "ARMED ***STAY***",
@@ -2503,7 +2506,9 @@ impl Panel {
             // *197 Exit Time Display Interval: 0 = "You may exit now",
             // 1..=5 = countdown seconds updated in multiples of that interval!
             let iv = self.ee.entry_or(Model::Vista20p, "197", 0, 0).min(5) as u64;
-            let l2 = if iv > 0 {
+            let l2 = if iv > 0 && left == 0 {
+                "Finishing arming".to_string()
+            } else if iv > 0 {
                 let shown = if iv == 1 { left } else { ((left + iv - 1) / iv) * iv };
                 format!("May Exit Now {:02}", shown.min(99))
             } else {
