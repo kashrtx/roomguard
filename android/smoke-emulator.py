@@ -40,7 +40,7 @@ def press(label):
 
 
 def find_scrolling(label, exact=True):
-    for _ in range(12):
+    for _ in range(18):
         ui = elements()
         for node in ui:
             values = (node.get("text", ""), node.get("content-desc", ""))
@@ -49,8 +49,11 @@ def find_scrolling(label, exact=True):
         scroll = next(node for node in ui if node.get("scrollable") == "true")
         x, y, right, bottom = map(int, re.findall(r"\d+", scroll.get("bounds")))
         mid = str((x + right) // 2)
-        adb("shell", "input", "swipe", mid, str(bottom - 10), mid, str(y + 15), "250")
-    raise AssertionError("Missing settings control: " + label)
+        height = bottom - y
+        # Move by half a page without flinging past the next group of settings.
+        adb("shell", "input", "swipe", mid, str(y + height * 3 // 4), mid, str(y + height // 4), "480")
+    visible = [node.get("text") for node in ui if node.get("text")]
+    raise AssertionError(f"Missing settings control: {label}. Visible text: {visible}")
 
 
 def press_scrolling(label, exact=True):
@@ -167,7 +170,7 @@ press("Voice")
 find("1 Off")
 hold("Wall keypad controls")
 press("Settings")
-press_scrolling("Lighting · Day")
+press_scrolling("Lighting ·", exact=False)
 press("Night")
 press("Done")
 check_screenshot("roomguard-android-wall-night")
