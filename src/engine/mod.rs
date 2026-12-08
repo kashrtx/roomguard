@@ -633,14 +633,20 @@ impl Engine {
 
     fn run(&mut self, rx: Receiver<EngineMsg>) {
         loop {
-            let wait = if self.idle() { Duration::from_millis(100) } else { Duration::from_millis(30) };
+            let mut wait = if self.idle() { Duration::from_millis(100) } else { Duration::from_millis(30) };
+            if !self.panel.exit_waits_for_physical_panel() {
+                if let Some(deadline) = self.panel.exit_deadline() {
+                    wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+                }
+            }
             match rx.recv_timeout(wait) {
                 Ok(msg) => {
                     if !self.handle_safely(msg) {
                         self.shutdown();
                         return;
                     }
-                    while let Ok(m) = rx.try_recv() {
+                    // Keep the panel clock running even when updates arrive continuously.
+                    for m in rx.try_iter().take(31) {
                         if !self.handle_safely(m) {
                             self.shutdown();
                             return;
@@ -2521,8 +2527,11 @@ impl Engine {
     }
 
     fn tick(&mut self) {
-        let now = Instant::now();
-        let wall = util::now_ms();
+        self.tick_at(Instant::now(), util::now_ms());
+    }
+
+    fn tick_at(&mut self, now: Instant, wall: i64) {
+        let exiting = self.panel.exit.is_some();
         let pulses = self.home_pulses.len();
         self.home_pulses.retain(|_, until| now < *until);
         if self.home_pulses.len() != pulses {
@@ -2683,7 +2692,9 @@ impl Engine {
             self.save(false);
         }
         let gap = if self.panel.dirty { 33 } else { 250 };
-        if self.last_publish.map_or(true, |t| now.saturating_duration_since(t).as_millis() >= gap) {
+        if (exiting && self.panel.exit.is_none())
+            || self.last_publish.map_or(true, |t| now.saturating_duration_since(t).as_millis() >= gap)
+        {
             self.publish(now, wall);
         }
     }
@@ -2838,8 +2849,13 @@ impl Engine {
             prog: self.prog_cache.1.clone(),
         };
         if self.lan.mode == LanMode::Host {
-            let deadline = p.entry.as_ref().map(|e| e.started + e.dur)
-                .or_else(|| p.exit.as_ref().map(|e| e.started + e.dur));
+            let deadline = match status {
+                StatusKind::Exit => p.exit_deadline().or_else(|| {
+                    p.ha_arming_started.zip(p.ha_arming_expected).map(|((start, _), duration)| start + duration)
+                }),
+                StatusKind::Entry => p.entry.as_ref().map(|entry| entry.started + entry.dur),
+                _ => None,
+            };
             let mut snapshot = lan::Snapshot::new(&view, self.lan_epoch, p.sounder_sent, p.bell_sent, p.buzzer, self.lan_cue);
             snapshot.audio = self.lan_audio.iter().cloned().collect();
             snapshot.voice_level = p.vista_voice_level;
@@ -3128,6 +3144,40 @@ mod network_tests {
 
     fn remote(engine: &mut Engine, station: &str, epoch: u64, keys: &[u8], now: Instant) {
         engine.network_input(station.into(), 1, epoch, 0, keys.to_vec(), now);
+    }
+
+    #[test]
+    fn exit_deadline_publishes_armed_without_waiting_for_view_throttle() {
+        let now = Instant::now();
+        for model in [Model::Pc1550, Model::Pc1832, Model::Vista20p] {
+            let mut engine = network_engine(model, now);
+            engine.cfg.keep_awake = false;
+            assert!(engine.panel.arm(panel::ArmHow::StayKey, 1, now));
+            let end = engine.panel.exit_deadline().unwrap();
+            engine.publish(end - Duration::from_millis(1), 0);
+            assert_eq!(engine.view.lock().unwrap().status, StatusKind::Exit);
+
+            engine.tick_at(end, 0);
+            assert_eq!(engine.view.lock().unwrap().status, StatusKind::Armed);
+            assert_eq!(engine.last_publish, Some(end));
+        }
+    }
+
+    #[test]
+    fn exit_deadline_waits_when_the_linked_panel_is_still_arming() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        engine.cfg.keep_awake = false;
+        engine.panel.set_panel_link(ha::PanelLink::TwoWay, now);
+        assert!(engine.panel.arm(panel::ArmHow::StayKey, 2, now));
+        engine.panel.sync_physical_panel(Some(ha::AlarmState::Arming), true, now);
+        let end = engine.panel.exit_deadline().unwrap();
+
+        engine.tick_at(end, 0);
+        let view = engine.view.lock().unwrap();
+        assert_eq!(view.status, StatusKind::Exit);
+        assert_eq!(view.status_detail, "Waiting for linked panel to finish arming");
+        assert!(engine.panel.armed.is_none());
     }
 
     #[test]

@@ -1700,6 +1700,16 @@ impl Panel {
         }
     }
 
+    pub fn exit_deadline(&self) -> Option<Instant> {
+        self.exit.map(|exit| exit.started + exit.dur)
+    }
+
+    pub fn exit_waits_for_physical_panel(&self) -> bool {
+        self.panel_link == PanelLink::TwoWay
+            && self.physical_state == Some(AlarmState::Arming)
+            && self.physical_unavailable_since.is_none()
+    }
+
     pub fn physical_phase(&self) -> Option<(StatusKind, &'static str)> {
         use AlarmState::*;
         match self.physical_state? {
@@ -4067,10 +4077,8 @@ impl Panel {
         // while the real panel is actively in `arming` (exit delay) or `pending` (entry delay)
         // and reachable, hold RoomGuard in exit/entry delay until the real panel transitions,
         // preventing premature arming or early alarms when panel timers differ.
-        let ha_holding_exit = self.panel_link == PanelLink::TwoWay
-            && self.physical_state == Some(AlarmState::Arming)
-            && self.physical_unavailable_since.is_none();
-        let exit_done = !ha_holding_exit && self.exit.map_or(false, |e| now >= e.started + e.dur);
+        let exit_done = !self.exit_waits_for_physical_panel()
+            && self.exit_deadline().is_some_and(|deadline| now >= deadline);
         if exit_done {
             self.finish_exit(now);
         }
@@ -4759,12 +4767,16 @@ impl Panel {
             let left = (rem.as_millis().saturating_add(999) / 1000) as u64;
             return (StatusKind::Entry, "Entry delay".into(), format!("{} s to enter a code. Zone {} {}", left, e.zone, self.label(e.zone as usize)));
         }
-        if let Some(ex) = &self.exit {
-            let rem = (ex.started + ex.dur).saturating_duration_since(now);
-            let left = (rem.as_millis().saturating_add(999) / 1000) as u64;
-            let detail = if left == 0 && self.panel_link == PanelLink::TwoWay && self.physical_state == Some(AlarmState::Arming) {
-                "Waiting for physical panel exit delay".to_string()
+        if let Some(deadline) = self.exit_deadline() {
+            let remaining = deadline.saturating_duration_since(now);
+            let detail = if remaining.is_zero() {
+                if self.exit_waits_for_physical_panel() {
+                    "Waiting for linked panel to finish arming".to_string()
+                } else {
+                    "Finishing arming…".to_string()
+                }
             } else {
+                let left = remaining.as_nanos().div_ceil(1_000_000_000);
                 format!("{}:{:02} to leave", left / 60, left % 60)
             };
             return (StatusKind::Exit, "Exit delay".into(), detail);

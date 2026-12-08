@@ -34,6 +34,8 @@ const MAX_FRAME: usize = 24 * 1024;
 const MAX_CONNECTIONS: usize = 20;
 const MAX_DEVICES: usize = 12;
 const IO_TIMEOUT: Duration = Duration::from_secs(6);
+const POLL_INTERVAL: Duration = Duration::from_millis(110);
+const FINAL_COUNTDOWN_POLL: Duration = Duration::from_millis(45);
 const INVITE_TIME: Duration = Duration::from_secs(180);
 const INVITE_ATTEMPTS: u8 = 5;
 pub const CAMERA_GRACE: Duration = Duration::from_secs(8);
@@ -115,9 +117,17 @@ impl Snapshot {
     pub fn view(&self, fresh: bool, left: Option<Duration>) -> View {
         let detail = if !fresh {
             "Showing last known state".into()
-        } else if let Some(left) = left {
-            let seconds = left.as_millis().div_ceil(1000);
-            format!("{seconds} s remaining")
+        } else if let Some(left) = left.filter(|_| matches!(self.status, StatusKind::Exit | StatusKind::Entry)) {
+            if left.is_zero() {
+                if self.status == StatusKind::Exit {
+                    "Waiting for the host to confirm arming".into()
+                } else {
+                    "Waiting for the host to update".into()
+                }
+            } else {
+                let seconds = left.as_nanos().div_ceil(1_000_000_000);
+                format!("{seconds} s remaining")
+            }
         } else {
             self.detail.clone()
         };
@@ -781,7 +791,7 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
             seen.at = now;
             seen.camera = camera;
             (s.snapshot.as_ref().filter(|pane| pane.revision != revision).cloned(),
-             s.deadline.map(|at| at.saturating_duration_since(now).as_millis() as u64),
+             s.deadline.map(|at| at.saturating_duration_since(now).as_nanos().div_ceil(1_000_000) as u64),
              sensor_changed)
         };
         keys.retain(|&key| key <= 21);
@@ -1128,19 +1138,26 @@ fn client(handle: &Handle, cfg: &Config, commands: Receiver<ClientCmd>) {
         if Instant::now() < next_poll { continue; }
         let Some(stream) = wire.as_mut() else { continue; };
         let begin = Instant::now();
-        next_poll = begin + Duration::from_millis(110);
         let camera = handle.state().camera;
         let request = Request::Poll { revision, epoch, keys: keys.drain(..).collect(), camera };
         match send(stream.get_mut(), &request).and_then(|_| receive(stream)) {
             Ok(Incoming::State { panel, remaining_ms }) => {
                 let now = Instant::now();
+                next_poll = now + if remaining_ms.is_some_and(|ms| (1..=1000).contains(&ms)) {
+                    FINAL_COUNTDOWN_POLL
+                } else {
+                    POLL_INTERVAL
+                };
                 let mut s = handle.state();
                 let panel = panel.map(Arc::new).or_else(|| s.remote.as_ref().map(|r| r.panel.clone()));
                 if let Some(panel) = panel {
                     epoch = panel.epoch;
                     revision = panel.revision;
                     let remaining = remaining_ms.map(Duration::from_millis);
-                    let deadline = remaining.map(|r| now + r.saturating_sub(now.saturating_duration_since(begin) / 2));
+                    // A stalled response can spend most of its RTT before the host
+                    // samples its clock. Bound the estimate of the return trip.
+                    let transit = (now.saturating_duration_since(begin) / 2).min(POLL_INTERVAL / 2);
+                    let deadline = remaining.map(|r| now + r.saturating_sub(transit));
                     s.remote = Some(Remote { panel, deadline, received: now });
                 }
                 handle.context.request_repaint();
@@ -1173,6 +1190,22 @@ mod tests {
     fn identity() -> Identity {
         let cert = rcgen::generate_simple_self_signed(vec!["roomguard.local".into()]).unwrap();
         Identity { cert: cert.cert.der().to_vec(), private_key: cert.key_pair.serialize_der(), devices: Vec::new() }
+    }
+
+    #[test]
+    fn an_elapsed_exit_estimate_needs_an_authoritative_update() {
+        let view = View { status: StatusKind::Exit, status_title: "Exit delay".into(), ..View::default() };
+        let mut snapshot = Snapshot::new(&view, 1, Pattern::Off, BellPattern::Off, 12, None);
+
+        assert_eq!(snapshot.view(true, Some(Duration::from_nanos(1))).status_detail, "1 s remaining");
+        let awaiting_host = snapshot.view(true, Some(Duration::ZERO));
+        assert_eq!(awaiting_host.status, StatusKind::Exit);
+        assert_eq!(awaiting_host.status_detail, "Waiting for the host to confirm arming");
+        assert_eq!(snapshot.view(false, Some(Duration::ZERO)).status_title, "Host disconnected");
+
+        snapshot.status = StatusKind::Armed;
+        snapshot.title = "Armed stay".into();
+        assert_eq!(snapshot.view(true, None).status_title, "Armed stay");
     }
 
     #[test]
