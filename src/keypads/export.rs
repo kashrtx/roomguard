@@ -50,6 +50,7 @@ pub(crate) struct Export {
     awaiting: bool,
     input: KeyInput,
     wall: bool,
+    face_only: bool,
     lights: f32,
 }
 
@@ -59,7 +60,8 @@ impl Export {
         let theme = std::env::var("ROOMGUARD_KEYPAD_EXPORT").unwrap_or_default();
         let wall = matches!(theme.as_str(), "wall-day" | "wall-night");
         let lights = if theme == "wall-night" { 0.28 } else { 1.0 };
-        Self { dir, stage: 0, drawn: 0, awaiting: false, input: KeyInput::default(), wall, lights }
+        let face_only = wall || theme == "compact-day";
+        Self { dir, stage: 0, drawn: 0, awaiting: false, input: KeyInput::default(), wall, face_only, lights }
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context, engine: &EngineHandle, audio: &AudioHandle) {
@@ -92,7 +94,7 @@ impl Export {
         self.input.door_anim_1550 = open;
         self.input.door_anim_5500 = open;
         self.input.door_anim_6160 = open;
-        self.input.geometry = Some(Geometry { face_only: self.wall && open == 1.0, ..Geometry::default() });
+        self.input.geometry = Some(Geometry { face_only: self.face_only && open == 1.0, ..Geometry::default() });
         let background = if self.wall { Color32::BLACK } else { Color32::from_rgb(210, 204, 192) };
         egui::CentralPanel::default().frame(egui::Frame::none().fill(background)).show(ctx, |ui| {
             let area = ui.max_rect().shrink(66.0);

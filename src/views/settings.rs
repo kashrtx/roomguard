@@ -141,13 +141,15 @@ impl SettingsView {
         if self.tab >= INSTALLER_TAB && !installer_open {
             self.tab = ABOUT_TAB;
         }
+        let window_bounds = ctx.screen_rect().shrink(12.0);
         egui::Window::new("Settings")
+            .constrain_to(window_bounds)
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([826.0, 574.0])
-            .min_size([700.0, 424.0])
-            .max_size(ctx.screen_rect().size() - egui::vec2(32.0, 64.0))
+            .default_size([826.0, 521.0])
+            .min_size([700.0, 400.0])
+            .max_size(window_bounds.size() - egui::vec2(26.0, 78.0))
             .show(ctx, |ui| {
                 let avail_w = ui.available_width();
                 let nav_w = 146.0;
@@ -156,6 +158,8 @@ impl SettingsView {
                     ui.vertical(|ui| {
                         ui.set_width(nav_w);
                         ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
                         for i in [0, 1, 2, 3, 4, 6, 8, 5, 7, 9] {
                             if i == INSTALLER_TAB as usize && !installer_open {
                                 continue;
@@ -198,30 +202,35 @@ impl SettingsView {
                         ui.heading(tab_label);
                         ui.add_space(4.0);
                         ui.separator();
-                        egui::ScrollArea::vertical().id_salt(("settings-body", self.tab)).auto_shrink([false, false]).show(ui, |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                            let inner_w = (body_w - 14.0).max(380.0);
-                            ui.set_width(inner_w);
-                            ui.set_max_width(inner_w);
-                            match self.tab {
-                                0 => self.general(ui, cfg, changed, view),
-                                1 => super::installer::ui(ui, cfg, changed, view, engine),
-                                2 => self.camera(ui, cfg, changed, cam, view.protection_active() || network_keypad),
-                                3 => self.sound(ui, cfg, changed, view, engine, audio),
-                                4 => self.monitoring(ui, cfg, changed, view, engine),
-                                5 => self.updates(ui, cfg, changed, updater, network_keypad || !view.protection_active()),
-                                6 => self.home_ui.ui(ui, cfg, changed, view, engine),
-                                NETWORK_TAB => self.network(ui, cfg, changed, view, engine),
-                                INSTALLER_TAB if installer_open => {
-                                    if ui.button("Lock Installer").clicked() {
-                                        self.lock_installer();
-                                    } else {
-                                        super::installer::advanced_ui(ui, &view.prog, view.protection_active(), engine, &mut self.panel_ui);
+                        let body_height = ui.available_height().min(window_bounds.height() - 122.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("settings-body", self.tab))
+                            .max_height(body_height)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                let inner_w = (body_w - 14.0).max(380.0);
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
+                                match self.tab {
+                                    0 => self.general(ui, cfg, changed, view),
+                                    1 => super::installer::ui(ui, cfg, changed, view, engine),
+                                    2 => self.camera(ui, cfg, changed, cam, view.protection_active() || network_keypad),
+                                    3 => self.sound(ui, cfg, changed, view, engine, audio),
+                                    4 => self.monitoring(ui, cfg, changed, view, engine),
+                                    5 => self.updates(ui, cfg, changed, updater, network_keypad || !view.protection_active()),
+                                    6 => self.home_ui.ui(ui, cfg, changed, view, engine),
+                                    NETWORK_TAB => self.network(ui, cfg, changed, view, engine),
+                                    INSTALLER_TAB if installer_open => {
+                                        if ui.button("Lock Installer").clicked() {
+                                            self.lock_installer();
+                                        } else {
+                                            super::installer::advanced_ui(ui, &view.prog, view.protection_active(), engine, &mut self.panel_ui);
+                                        }
                                     }
+                                    _ => self.about(ui, view, engine),
                                 }
-                                _ => self.about(ui, view, engine),
-                            }
-                        });
+                            });
                     });
                 });
             });
@@ -407,7 +416,7 @@ impl SettingsView {
             for zone in zones {
                 let z = zone as u8;
                 let label = &mut labels[zone - 1];
-                ui.label(RichText::new(format!("Zone {:02}", z)).color(theme::MUTED));
+                ui.add(egui::Label::new(RichText::new(format!("Zone {:02}", z)).color(theme::MUTED)).extend());
                 let edit = ui.add_sized([195.0, 24.0], egui::TextEdit::singleline(label).char_limit(24));
                 if edit.changed() {
                     *changed = true;

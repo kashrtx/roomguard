@@ -22,6 +22,7 @@ pub struct SetupView {
     error: String,
     tested: bool,
     focus_name: bool,
+    keypad_previews: [Option<egui::TextureHandle>; 3],
     face_tex: Option<egui::TextureHandle>,
     face_seq: u64,
 }
@@ -43,6 +44,7 @@ impl SetupView {
             error: String::new(),
             tested: false,
             focus_name: true,
+            keypad_previews: [None, None, None],
             face_tex: None,
             face_seq: 0,
         }
@@ -173,7 +175,7 @@ impl SetupView {
 
     fn welcome(&mut self, ui: &mut egui::Ui) -> bool {
         title(ui, "Welcome to RoomGuard");
-        ui.label("RoomGuard turns your webcam into the sensors of a real alarm panel. You arm and disarm it at the keypad on screen, it watches the room, and a monitoring center lets you know when something happens.");
+        ui.label("Use your webcam, Home Assistant sensors, or a RoomGuard host with an on-screen alarm keypad. You can also set up the keypad and try it with simulated zones.");
         ui.add_space(16.0);
         ui.label(RichText::new("What should the operator call you?").font(theme::semi(14.0)));
         ui.add_space(4.0);
@@ -186,67 +188,56 @@ impl SetupView {
     }
 
     fn keypad(&mut self, ui: &mut egui::Ui) -> bool {
-        title(ui, "Pick your keypad");
-        ui.label(theme::muted("Each behaves like the real panel it's modelled on. You can switch any time in Settings."));
+        title(ui, "Choose a keypad");
+        ui.label(theme::muted("You can switch panels in Settings after setup."));
         ui.add_space(12.0);
-        let options = [
-            (
-                Model::Pc1550,
-                "LED keypad (RmG Classic)",
-                "PC1550 style · 6 zones",
-                [
-                    "Eleven recessed status & zone LEDs",
-                    "Round rubber keys with F, A, P bar",
-                    "Side-hinged ribbed swing cover",
-                ],
-            ),
-            (
-                Model::Pc1832,
-                "LCD keypad (GuardSeries)",
-                "PC1832 · 32 zones",
-                [
-                    "Green backlit 2\u{00d7}16 dot-matrix display",
-                    "Stay, Away, Chime, Reset & Exit keys",
-                    "Bottom-hinged flip cover with guide",
-                ],
-            ),
-            (
-                Model::Vista20p,
-                "Voice LCD (VistaGuard 20P)",
-                "6160V Voice · 48 zones",
-                [
-                    "Speaks status & alarms with 6160V voice",
-                    "[Code]+Action keys & 2-step alarm clear",
-                    "Flip cover with exposed A to D quick keys",
-                ],
-            ),
+        let options: [(Model, &str, &str, &[u8]); 3] = [
+            (Model::Pc1550, "Classic LED", "6 zones",
+                include_bytes!("../../android/keypad-art/wall-day.Pc1550.open.png")),
+            (Model::Pc1832, "GuardSeries LCD", "32 zones · Text display",
+                include_bytes!("../../android/keypad-art/wall-day.Pc1832.open.png")),
+            (Model::Vista20p, "VistaGuard Voice", "48 zones · Spoken status",
+                include_bytes!("../../android/keypad-art/wall-day.Vista20p.open.png")),
         ];
         ui.columns(3, |cols| {
-            for (idx, (model, name, subtitle, lines)) in options.iter().enumerate() {
-                let col_ui = &mut cols[idx];
-                let selected = self.model == *model;
-                let fill = if selected { theme::SELECTED } else { theme::CARD };
-                let stroke = if selected { theme::GREEN } else { theme::LINE };
-                let resp = egui::Frame::none()
-                    .fill(fill)
-                    .stroke(egui::Stroke::new(if selected { 1.8f32 } else { 1.0f32 }, stroke))
-                    .rounding(10.0)
-                    .inner_margin(egui::Margin::same(14.0))
-                    .show(col_ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.set_min_height(130.0);
-                            ui.label(RichText::new(*name).font(theme::semi(15.5)).color(theme::TEXT));
-                            ui.label(RichText::new(*subtitle).size(12.0).color(if selected { theme::GREEN } else { theme::MUTED }));
-                            ui.add_space(8.0);
-                            for l in lines {
-                                ui.label(theme::muted(format!("\u{2022}  {}", l)));
-                            }
-                        });
-                    })
-                    .response;
-                if resp.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.model = *model;
+            for ((model, name, description, art), (col, texture)) in options.into_iter()
+                .zip(cols.iter_mut().zip(self.keypad_previews.iter_mut()))
+            {
+                if texture.is_none() {
+                    if let Ok(preview) = eframe::icon_data::from_png_bytes(art) {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [preview.width as usize, preview.height as usize], &preview.rgba,
+                        );
+                        *texture = Some(col.ctx().load_texture(name, image, egui::TextureOptions::LINEAR));
+                    }
+                }
+                let selected = self.model == model;
+                let width = col.available_width();
+                let card = theme::card()
+                    .fill(if selected { theme::SELECTED } else { theme::CARD })
+                    .stroke(egui::Stroke::new(1.0, if selected { theme::GREEN } else { theme::LINE }))
+                    .show(col, |ui| {
+                        ui.set_width(width - 26.0);
+                        if let Some(texture) = texture {
+                            let image = egui::Image::new((texture.id(), texture.size_vec2()))
+                                .max_size(egui::vec2(ui.available_width(), 143.0))
+                                .rounding(7.0);
+                            ui.vertical_centered(|ui| {
+                                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 145.0),
+                                    egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                                        ui.add(image);
+                                    });
+                            });
+                        }
+                        ui.add_space(4.0);
+                        let choice = ui.selectable_label(selected, theme::heading(name));
+                        ui.label(theme::muted(description));
+                        choice.clicked()
+                    });
+                if card.inner || card.response.interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                {
+                    self.model = model;
                 }
             }
         });

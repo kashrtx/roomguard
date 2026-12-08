@@ -39,19 +39,22 @@ def press(label):
     adb("shell", "input", "tap", *center(find(label)))
 
 
-def press_scrolling(label, exact=True):
+def find_scrolling(label, exact=True):
     for _ in range(12):
         ui = elements()
         for node in ui:
             values = (node.get("text", ""), node.get("content-desc", ""))
             if any(value == label if exact else value.startswith(label) for value in values):
-                adb("shell", "input", "tap", *center(node))
-                return
+                return node
         scroll = next(node for node in ui if node.get("scrollable") == "true")
         x, y, right, bottom = map(int, re.findall(r"\d+", scroll.get("bounds")))
         mid = str((x + right) // 2)
         adb("shell", "input", "swipe", mid, str(bottom - 10), mid, str(y + 15), "250")
     raise AssertionError("Missing settings control: " + label)
+
+
+def press_scrolling(label, exact=True):
+    adb("shell", "input", "tap", *center(find_scrolling(label, exact)))
 
 
 def hold(label):
@@ -215,7 +218,7 @@ try:
     find("Settings")
     check_screenshot("roomguard-android-wall-large-text")
     press("Settings")
-    find("Play siren on this device")
+    find_scrolling("Play siren on this device")
     check_screenshot("roomguard-android-settings-large-text")
 finally:
     adb("shell", "settings", "put", "system", "font_scale", "1.0")
