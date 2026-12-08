@@ -128,7 +128,8 @@ def tap_scrolling(label):
         scroll = next(node for node in ui if node.get('scrollable') == 'true')
         x, y, right, bottom = map(int, re.findall(r'\d+', scroll.get('bounds')))
         mid = str((x + right) // 2)
-        adb('shell', 'input', 'swipe', mid, str(bottom - 12), mid, str(y + 14), '260')
+        height = bottom - y
+        adb('shell', 'input', 'swipe', mid, str(y + height * 3 // 4), mid, str(y + height // 4), '480')
     raise AssertionError('Missing scrollable control: ' + label)
 
 
@@ -258,7 +259,7 @@ def check_home_assistant():
             tap('Settings')
             tap_scrolling('Home Assistant')
             tap_scrolling('Connect Home Assistant')
-            type_text('Server URL, e.g. http://homeassistant.local:8123', f'http://10.0.2.2:{server.server_address[1]}')
+            type_text('Home Assistant URL', f'http://10.0.2.2:{server.server_address[1]}')
             type_text('Long-lived access token', token)
             tap_scrolling('Home Assistant alarm PIN (optional)')
             adb('shell', 'input', 'text', '9876')

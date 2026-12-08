@@ -588,7 +588,7 @@ impl SettingsView {
             .lock()
             .map(|s| (s.devices.clone(), s.people.clone(), s.enroll.clone(), s.preview.clone()))
             .unwrap_or_default();
-        section(ui, "Camera");
+        section(ui, "Camera source");
         if ui.checkbox(&mut c.enabled, "Use webcam").changed() {
             *changed = true;
         }
@@ -1018,7 +1018,7 @@ impl SettingsView {
     }
 
     fn updates(&mut self, ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, updater: &Updater, can_restart: bool) {
-        section(ui, "Updates");
+        section(ui, "Release channel");
         if let Some(build) = crate::update::experimental_build() {
             ui.label(format!("Experimental build {build}"));
         } else {

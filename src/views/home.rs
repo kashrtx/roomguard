@@ -457,7 +457,6 @@ impl HomeUi {
             self.rename_zone = false;
         }
 
-        ui.label(theme::heading("Home Assistant"));
         ui.add_space(4.0);
 
         // Live connection status banner with clear vector icon.
