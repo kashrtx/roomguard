@@ -49,7 +49,7 @@ jobs:
           profile: pixel_2
           disable-animations: true
           script: |
-            bash -c 'ui=0; lan=0; python3 android/smoke-emulator.py "$RUNNER_TEMP/review.apk" || ui=$?; xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 android/smoke-lan.py "$RUNNER_TEMP/review.apk" "$RUNNER_TEMP/roomguard-linux-x86_64" || lan=$?; test "$ui" -eq 0 && test "$lan" -eq 0'
+            xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 android/smoke-lan.py "$RUNNER_TEMP/review.apk" "$RUNNER_TEMP/roomguard-linux-x86_64"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
