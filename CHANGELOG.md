@@ -9,6 +9,7 @@ each version onto its GitHub release page.
 - Settings, pairing, setup, and zone controls use more readable text and clearer action placement.
 - Android uses the same console colors, with larger controls, a compact layout for larger text, and a redesigned zone drawer. Wall Keypad mode keeps temporary controls and the black idle display.
 - Classic LED and GuardSeries LCD now show a smooth status-light glow on Android in day and night lighting.
+- Network keypads check more often in the final second of exit delay and show a confirmation message while waiting for the host to finish arming.
 
 ## [2.4.2] - 2026-12-07
 

@@ -28,6 +28,10 @@ profile.mkdir(exist_ok=True)
     'setup_done': True, 'model': 'Vista20p', 'camera': {'enabled': False}, 'check_updates': False,
     'lan': {'mode': 'Host', 'name': 'RoomGuard QA host'},
 }))
+# VISTA field *34 sets a short exit delay for observing the complete transition.
+(profile / 'panel-vista20p.json').write_text(json.dumps({
+    'ee': {'sections': {'34': '15'}}, 'clean_exit': True,
+}))
 env = dict(os.environ, ROOMGUARD_RENDERER='gl', LIBGL_ALWAYS_SOFTWARE='1',
            ROOMGUARD_DATA_DIR=str(profile), OMP_THREAD_LIMIT='1')
 
@@ -366,9 +370,16 @@ try:
     find('1 Off')
     keys(('1 Off','2 Away','3 Stay','4 Max','2 Away'))
     find('Exit delay',substring=True)
+
+    def armed_after_countdown():
+        labels = [node.get('text', '') for node in elements()]
+        assert 'Exit delay · 0 s' not in labels, 'The remote keypad is stuck at zero'
+        return any(label.startswith('Armed ') for label in labels)
+
+    wait_for(armed_after_countdown, 20)
     keys(('1 Off','2 Away','3 Stay','4 Max','1 Off'))
     find('Ready to arm',substring=True)
-    print('The signed Android APK rejected a wrong PIN, resumed interrupted approval, and armed and disarmed the desktop host.', flush=True)
+    print('The signed Android APK rejected a wrong PIN, resumed interrupted approval, and followed the desktop host through the complete exit delay and disarm.', flush=True)
 
     off = ('1 Off', '2 Away', '3 Stay', '4 Max', '1 Off')
     fire_x, fire_y = position(find('Fire'))

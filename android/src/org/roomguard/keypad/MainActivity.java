@@ -544,8 +544,17 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             String prompt = display.optString("detail");
             if (!prompt.isEmpty()) detail += " · " + prompt;
         }
-        if (deadline >= 0 && (display.optString("status").equals("Entry") || display.optString("status").equals("Exit")))
-            detail += " · " + Math.max(0, (deadline - SystemClock.elapsedRealtime() + 999) / 1000) + " s";
+        String phase = display.optString("status");
+        if (deadline >= 0 && (phase.equals("Entry") || phase.equals("Exit"))) {
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining > 0) {
+                detail += " · " + (remaining + 999) / 1000 + " s";
+            } else if (phase.equals("Exit")) {
+                detail = paired ? "Waiting for the host to confirm arming…" : "Finishing arming…";
+            } else if (paired) {
+                detail = "Entry delay · Waiting for host…";
+            }
+        }
         if (paired && !fresh && state != null) detail = "Host offline · Last known status · " + detail;
         if (homeMode && (!home.ready() || !home.message().equals("Home Assistant connected."))) detail = home.message();
         set(footer, detail);

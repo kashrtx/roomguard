@@ -70,6 +70,8 @@ final class LanClient {
     private static final int TCP_TIMEOUT = 4500;
     private static final int SETUP_TIMEOUT = 14000;
     private static final int LIVE_TIMEOUT = 4800;
+    private static final long POLL_INTERVAL = 110;
+    private static final long FINAL_COUNTDOWN_POLL = 45;
     private static final long APPROVAL_TIME = 180000;
     private static final int MAX = 24 * 1024;
     private static final String KEY_ALIAS = "roomguard.lan.pairing";
@@ -268,14 +270,17 @@ final class LanClient {
                     long now = SystemClock.elapsedRealtime();
                     JSONObject next = reply.optJSONObject("panel");
                     if (next != null) panel = next;
+                    long left = reply.optLong("remaining_ms", -1);
                     if (panel != null) {
                         revision = panel.optLong("revision");
                         epoch = panel.optLong("epoch");
-                        long left = reply.optLong("remaining_ms", -1);
-                        state = new State(panel, now, left < 0 ? -1 : now + Math.max(0, left - (now - before) / 2));
+                        // A retransmit can inflate the round trip before the host samples its clock.
+                        long transit = Math.min(POLL_INTERVAL / 2, (now - before) / 2);
+                        state = new State(panel, now, left < 0 ? -1 : now + Math.max(0, left - transit));
                         if (next != null) ui.post(listener::changed);
                     }
-                    Thread.sleep(110);
+                    long interval = left > 0 && left <= 1000 ? FINAL_COUNTDOWN_POLL : POLL_INTERVAL;
+                    Thread.sleep(interval);
                 }
             } catch (Exception e) {
                 if (!live(id)) return;
