@@ -760,7 +760,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 let raw09 = raw_val(prog, "005.09");
                 let mut bell = read_entry(&raw09, 0, 3, 4);
 
-                ui.label("Entry delay 1");
+                ui.add(egui::Label::new("Entry delay 1").extend());
                 if ui.add(egui::DragValue::new(&mut e1).range(0..=255).suffix(" s")).changed() {
                     let v = replace_entry(&raw05, 3, 3, 0, e1);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "005.01".into(), value: v }));
@@ -768,7 +768,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 ui.label(theme::muted("Section [005][01]: primary doorway"));
                 ui.end_row();
 
-                ui.label("Entry delay 2");
+                ui.add(egui::Label::new("Entry delay 2").extend());
                 if ui.add(egui::DragValue::new(&mut e2).range(0..=255).suffix(" s")).changed() {
                     let v = replace_entry(&raw05, 3, 3, 1, e2);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "005.01".into(), value: v }));
@@ -776,7 +776,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 ui.label(theme::muted("Section [005][01]: secondary entry"));
                 ui.end_row();
 
-                ui.label("Exit delay");
+                ui.add(egui::Label::new("Exit delay").extend());
                 if ui.add(egui::DragValue::new(&mut ex).range(0..=255).suffix(" s")).changed() {
                     let v = replace_entry(&raw05, 3, 3, 2, ex);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "005.01".into(), value: v }));
@@ -784,7 +784,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 ui.label(theme::muted("Section [005][01]: time to leave"));
                 ui.end_row();
 
-                ui.label("Bell cut-off");
+                ui.add(egui::Label::new("Bell cut-off").extend());
                 if ui.add(egui::DragValue::new(&mut bell).range(1..=99).suffix(" min")).changed() {
                     let v = format!("{:03}", bell);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "005.09".into(), value: v }));
@@ -797,28 +797,28 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 let mut e2 = read_entry(&raw_val(prog, "36"), 0, 2, 45);
                 let mut bell_step = read_entry(&raw_val(prog, "33"), 0, 1, 1);
 
-                ui.label("Exit delay");
+                ui.add(egui::Label::new("Exit delay").extend());
                 if ui.add(egui::DragValue::new(&mut ex).range(15..=96).suffix(" s")).changed() {
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "34".into(), value: format!("{:02}", ex) }));
                 }
                 ui.label(theme::muted("Field *34: time to leave"));
                 ui.end_row();
 
-                ui.label("Entry delay #1");
+                ui.add(egui::Label::new("Entry delay #1").extend());
                 if ui.add(egui::DragValue::new(&mut e1).range(15..=96).suffix(" s")).changed() {
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "35".into(), value: format!("{:02}", e1) }));
                 }
                 ui.label(theme::muted("Field *35: primary doorway"));
                 ui.end_row();
 
-                ui.label("Entry delay #2");
+                ui.add(egui::Label::new("Entry delay #2").extend());
                 if ui.add(egui::DragValue::new(&mut e2).range(15..=96).suffix(" s")).changed() {
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "36".into(), value: format!("{:02}", e2) }));
                 }
                 ui.label(theme::muted("Field *36: secondary entry"));
                 ui.end_row();
 
-                ui.label("Bell timeout");
+                ui.add(egui::Label::new("Bell timeout").extend());
                 if ui.add(egui::DragValue::new(&mut bell_step).range(1..=4).suffix(" x 4 min")).changed() {
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "33".into(), value: format!("{}", bell_step) }));
                 }
@@ -832,7 +832,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 let mut bell = read_entry(&raw17, 2, 3, 4);
                 let mut aux_e = read_entry(&raw18, 0, 3, 45);
 
-                ui.label("Entry delay");
+                ui.add(egui::Label::new("Entry delay").extend());
                 if ui.add(egui::DragValue::new(&mut e1).range(0..=255).suffix(" s")).changed() {
                     let v = replace_entry(&raw17, 6, 3, 0, e1);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "17".into(), value: v }));
@@ -840,7 +840,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 ui.label(theme::muted("Section [17]: standard delay"));
                 ui.end_row();
 
-                ui.label("Auxiliary entry delay");
+                ui.add(egui::Label::new("Auxiliary entry delay").extend());
                 if ui.add(egui::DragValue::new(&mut aux_e).range(0..=255).suffix(" s")).changed() {
                     let v = replace_entry(&raw18, 2, 3, 0, aux_e);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "18".into(), value: v }));
@@ -848,7 +848,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 ui.label(theme::muted("Section [18]: auxiliary delay zones"));
                 ui.end_row();
 
-                ui.label("Exit delay");
+                ui.add(egui::Label::new("Exit delay").extend());
                 if ui.add(egui::DragValue::new(&mut ex).range(0..=255).suffix(" s")).changed() {
                     let v = replace_entry(&raw17, 6, 3, 1, ex);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "17".into(), value: v }));
@@ -856,7 +856,7 @@ pub fn ui(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool, view: &Vie
                 ui.label(theme::muted("Section [17]: time to leave"));
                 ui.end_row();
 
-                ui.label("Bell cut-off");
+                ui.add(egui::Label::new("Bell cut-off").extend());
                 if ui.add(egui::DragValue::new(&mut bell).range(1..=99).suffix(" min")).changed() {
                     let v = replace_entry(&raw17, 6, 3, 2, bell);
                     engine.send(EngineMsg::EditPanel(PanelEdit::SetSection { key: "17".into(), value: v }));
