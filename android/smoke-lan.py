@@ -17,6 +17,8 @@ import threading
 import sys
 import xml.etree.ElementTree as ET
 
+from PIL import Image
+
 base = Path.cwd()
 results = base / 'qa-results'
 results.mkdir(exist_ok=True)
@@ -66,6 +68,20 @@ def click_desktop(point):
 
 
 def approval_button():
+    image = Image.open(io.BytesIO(screenshot())).convert("RGB")
+    pixels = image.load()
+    # Identify a solid action fill. Pairing code digits can have the same color.
+    accents = {(57, 157, 103), (166, 214, 178)}
+    for y in range(135, min(800, image.height - 10), 3):
+        run_start = None
+        for x in range(0, image.width, 3):
+            if pixels[x, y] in accents:
+                if run_start is None:
+                    run_start = x
+            elif run_start is not None:
+                if x - run_start >= 49:
+                    return (x + run_start) // 2, y + 5
+                run_start = None
     return desktop_word("Approve", case_sensitive=True)
 
 

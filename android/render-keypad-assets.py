@@ -10,7 +10,7 @@ from PIL import Image, ImageChops
 
 parser = argparse.ArgumentParser()
 parser.add_argument("renders", type=Path, help="output of roomguard --export-keypads")
-parser.add_argument("--theme", choices=("wall-day", "wall-night"), help="theme used for this export")
+parser.add_argument("--theme", choices=("wall-day", "wall-night", "compact-day"), help="theme used for this export")
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 out = root / "keypad-art"
@@ -19,6 +19,8 @@ out.mkdir(exist_ok=True)
 models = ("Pc1550", "Pc1832", "Vista20p")
 for model_index, model in enumerate(models):
     for door in range(2):
+        if args.theme == "compact-day" and (door != 0 or model == "Pc1550"):
+            continue
         stage = model_index * 4 + door * 2
         variant = model + (".open" if door == 0 else ".closed")
         if args.theme:
@@ -59,7 +61,13 @@ for model_index, model in enumerate(models):
                 continue
             box = [box[i % 2] + delta[i] for i in range(4)]
             px, py, rx, by = list(map(int, shift(box)))
-            strip.paste(on.crop(tuple(box)), (px, py))
+            patch = on.crop(tuple(box)).convert("RGBA")
+            if halo:
+                # Keep the clear space between strokes transparent over the live bloom.
+                channels = ImageChops.difference(base.crop(tuple(box)), patch.convert("RGB")).split()
+                alpha = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
+                patch.putalpha(alpha.point(lambda value: 255 if value else 0))
+            strip.paste(patch, (px, py))
             rects.append([px, py, rx, by])
         strip.save(out / f"{variant}.lights.png", optimize=True)
         data = {"size": [right - x, bottom - y], "scale": metadata["scale"], "face": shift(metadata["face"]),
@@ -67,7 +75,7 @@ for model_index, model in enumerate(models):
                 "keys": [[key, shift(rect)] for key, rect in metadata["keys"]]}
         if any(halos):
             data["halos"] = halos
-        if args.theme and metadata.get("controls"):
+        if args.theme in ("wall-day", "wall-night") and metadata.get("controls"):
             data["controls"] = shift(metadata["controls"])
         count = {"Pc1550": (15, 0), "Pc1832": (22, 0), "Vista20p": (16, 4)}[model][door]
         assert len(data["keys"]) == count, (model, door, data["keys"])

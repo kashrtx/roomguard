@@ -61,11 +61,8 @@ pub fn ui(ui: &mut egui::Ui, view: &View, cfg: &CameraCfg, engine: &EngineHandle
             let info = if status.chars().count() > 16 { "Trouble" } else { status };
             let chip_width = ui.painter().layout_no_wrap(info.to_owned(), theme::semi(11.5), color).size().x + 22.0;
             let name_width = (row_width - chip_width).max(40.0);
-            ui.allocate_ui(egui::vec2(name_width, 0.0), |ui| {
-                ui.set_max_width(name_width);
-                ui.add(egui::Label::new(RichText::new(&z.label).font(theme::semi(13.5))).truncate())
-                    .on_hover_text(&z.label);
-            });
+            ui.add_sized([name_width, 20.0], egui::Label::new(RichText::new(&z.label).font(theme::semi(13.5))).truncate())
+                .on_hover_text(&z.label);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 super::chip(ui, info, if z.alarm { theme::RED } else { color }).on_hover_text(state);
             });
@@ -78,10 +75,7 @@ pub fn ui(ui: &mut egui::Ui, view: &View, cfg: &CameraCfg, engine: &EngineHandle
                 (false, false) => 4.0,
             };
             let detail_width = (ui.available_width() - actions_width).max(60.0);
-            ui.allocate_ui(egui::vec2(detail_width, 0.0), |ui| {
-                ui.set_max_width(detail_width);
-                ui.add(egui::Label::new(theme::muted(&detail)).truncate()).on_hover_text(&detail);
-            });
+            ui.add_sized([detail_width, 19.0], egui::Label::new(theme::muted(&detail)).truncate()).on_hover_text(&detail);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if can_simulate {
                     let open = view.sim.get(z.num as usize - 1).copied().unwrap_or(false);

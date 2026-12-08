@@ -8,7 +8,7 @@ each version onto its GitHub release page.
 - Desktop gives the keypad more room, with clearer status, a cleaner camera and activity layout, and sidebars that open on demand in smaller windows.
 - Settings, pairing, setup, and zone controls use more readable text and clearer action placement.
 - Android uses the same console colors, with larger controls, a compact layout for larger text, and a redesigned zone drawer. Wall Keypad mode keeps temporary controls and the black idle display.
-- Both DSC keypads on Android now show a smooth status-light glow in day and night lighting.
+- Classic LED and GuardSeries LCD now show a smooth status-light glow on Android in day and night lighting.
 
 ## [2.4.2] - 2026-12-07
 

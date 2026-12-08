@@ -331,14 +331,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         root.removeView(blackout);
         header.animate().cancel();
         header.setAlpha(1f);
-        if (wall.enabled()) {
-            root.addView(header, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-            root.addView(blackout, new FrameLayout.LayoutParams(-1, -1));
-            header.setVisibility(View.GONE);
-        } else {
-            body.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
-            header.setVisibility(View.VISIBLE);
-        }
+        body.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
+        if (wall.enabled()) root.addView(blackout, new FrameLayout.LayoutParams(-1, -1));
+        header.setVisibility(wall.enabled() ? View.GONE : View.VISIBLE);
         root.setBackgroundColor(wall.enabled() ? 0xff000000 : BACK);
     }
 
@@ -678,7 +673,6 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         wall.hideMenu();
         paint();
         body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         zoneSignature = "";
         updateZones();
     }
@@ -686,7 +680,6 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private void closeZones() {
         if (shade != null) root.removeView(shade);
         body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         shade = null;
         drawerRows = null;
     }
@@ -754,6 +747,26 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         form.addView(hint(homeMode ? "Home Assistant supplies the alarm and sensor status." : usesHost()
             ? "Your RoomGuard host manages sensors and panel programming."
             : "Practice mode uses simulated zones."));
+        section(form, "Connections");
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Keypad settings").setView(scroll(form))
+            .setPositiveButton("Done", null).create();
+        form.addView(action("Home Assistant", () -> { dialog.dismiss(); homeSettings(); }));
+        form.addView(action(lan.paired() ? "Pair with another host" : "Join a RoomGuard host", () -> { dialog.dismiss(); join(); }));
+        if ((practiceMode || homeMode) && lan.paired()) {
+            form.addView(action("Return to host keypad", () -> {
+                if (!canLeavePractice()) return;
+                leaveHome();
+                practiceMode = false;
+                lan.start();
+                dialog.dismiss();
+                paint();
+            }));
+        }
+        if (lan.paired()) {
+            form.addView(action("Forget host", () -> showDialog(new AlertDialog.Builder(this).setTitle("Forget this host?")
+                .setMessage("You can pair again with a new link code.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, w) -> { dialog.dismiss(); lan.forget(); paint(); }).create())));
+        }
         section(form, "Sound and display");
         CheckBox siren = checkbox();
         siren.setText("Play siren on this device");
@@ -781,26 +794,6 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             paint();
         });
         form.addView(instructions);
-        section(form, "Connections");
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Keypad settings").setView(scroll(form))
-            .setPositiveButton("Done", null).create();
-        form.addView(action("Home Assistant", () -> { dialog.dismiss(); homeSettings(); }));
-        form.addView(action(lan.paired() ? "Pair with another host" : "Join a RoomGuard host", () -> { dialog.dismiss(); join(); }));
-        if ((practiceMode || homeMode) && lan.paired()) {
-            form.addView(action("Return to host keypad", () -> {
-                if (!canLeavePractice()) return;
-                leaveHome();
-                practiceMode = false;
-                lan.start();
-                dialog.dismiss();
-                paint();
-            }));
-        }
-        if (lan.paired()) {
-            form.addView(action("Forget host", () -> showDialog(new AlertDialog.Builder(this).setTitle("Forget this host?")
-                .setMessage("You can pair again with a new link code.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, w) -> { dialog.dismiss(); lan.forget(); paint(); }).create())));
-        }
         if (!homeMode && !usesHost() && !practice.active()) {
             section(form, "Practice");
             form.addView(action("Configure practice zones and master code", () -> { dialog.dismiss(); configurePractice(); }));
@@ -1104,20 +1097,19 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         EditText address = field("Host IPv4 address", "", 15, false);
         EditText name = field("Name for this device", preferences.getString("deviceName", "Android keypad"), 40, false);
         EditText pin = field("Six-digit pairing code", "", 6, false);
-        pin.setTextSize(23);
+        pin.setTextSize(21);
         pin.setTypeface(Typeface.MONOSPACE);
         pin.setInputType(InputType.TYPE_CLASS_NUMBER);
         pin.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE);
         address.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        form.addView(hint("On your RoomGuard host, open Settings → Network and generate a pairing code."));
+        pairingNotice = hint("Generate a pairing code in Settings → Network on your RoomGuard host.");
+        form.addView(pairingNotice);
         form.addView(action("Find hosts", () -> {
             if (!lan.pairing()) lan.discover(name.getText().toString(), hosts -> chooseHost(hosts, address));
         }));
         form.addView(address);
         form.addView(pin);
         form.addView(name);
-        pairingNotice = hint("Searching your network…");
-        form.addView(pairingNotice);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Join RoomGuard").setView(scroll(form))
             .setNegativeButton("Close", null).setPositiveButton("Request approval", null).create();
         lastPairingMessage = lan.message();

@@ -2,6 +2,7 @@ package org.roomguard.keypad;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -48,16 +49,15 @@ final class KeypadSurface extends FrameLayout {
     private final RectF drawBox = new RectF();
     private final RectF source = new RectF();
     private final RectF mapped = new RectF();
-    private final Rect bitmapCrop = new Rect();
     private Bitmap background, active;
-    private RectF face, lcd;
+    private RectF lcd;
     private Rect[] lights;
     private RectF[] lightDestinations;
     private Halo[] halos;
     private boolean[] lit;
     private float unit;
     private String model = "";
-    private boolean open, full, wall, night, shift;
+    private boolean open, compact, wall, night, shift;
     private JSONObject state = new JSONObject();
     private int down = -1;
     private String lastVisual = "";
@@ -95,12 +95,15 @@ final class KeypadSurface extends FrameLayout {
     void layoutFor(String next, boolean coverOpen, boolean fullCover, boolean onWall, boolean dark, boolean pixelShift) {
         dark &= onWall;
         pixelShift &= onWall;
-        if (next.equals(model) && open == coverOpen && full == fullCover && wall == onWall
-                && night == dark && shift == pixelShift) return;
-        boolean newArtwork = !next.equals(model) || open != coverOpen || wall != onWall || night != dark;
+        Configuration config = getResources().getConfiguration();
+        boolean compactFace = !onWall && coverOpen && !fullCover && !next.equals("Pc1550")
+            && config.smallestScreenWidthDp < 600 && config.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean newArtwork = !next.equals(model) || open != coverOpen || wall != onWall
+            || night != dark || compact != compactFace;
+        if (!newArtwork && shift == pixelShift) return;
         model = next;
         open = coverOpen;
-        full = fullCover;
+        compact = compactFace;
         wall = onWall;
         night = dark;
         shift = pixelShift;
@@ -112,13 +115,13 @@ final class KeypadSurface extends FrameLayout {
         }
         int previousKey = down;
         down = -1;
-        String prefix = (wall ? (night ? "wall-night." : "wall-day.") : "") + model + (open ? ".open" : ".closed");
+        String theme = wall ? (night ? "wall-night." : "wall-day.") : compact ? "compact-day." : "";
+        String prefix = theme + model + (open ? ".open" : ".closed");
         background = image(prefix + ".png");
         active = image(prefix + ".lights.png");
         try {
             JSONObject art = new JSONObject(new String(asset(prefix + ".json"), "UTF-8"));
             unit = (float) art.getDouble("scale");
-            face = rect(art.getJSONArray("face"));
             JSONArray glass = art.optJSONArray("lcd");
             lcd = glass == null ? null : rect(glass);
             JSONArray leds = art.getJSONArray("lights");
@@ -260,10 +263,6 @@ final class KeypadSurface extends FrameLayout {
     @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         if (background == null || getWidth() <= 0 || getHeight() <= 0) return;
         source.set(0, 0, background.getWidth(), background.getHeight());
-        float compact = getResources().getConfiguration().smallestScreenWidthDp;
-        if (!wall && compact < 600 && getWidth() > getHeight() && open && !full && !model.equals("Pc1550"))
-            source.bottom = Math.min(source.bottom, face.bottom);
-        bitmapCrop.set(0, 0, (int) source.right, (int) source.bottom);
         float inset = shift ? getResources().getDisplayMetrics().density * 7 : 0;
         float scale = Math.min((getWidth() - 2 * inset) / source.width(), (getHeight() - 2 * inset) / source.height());
         float w = source.width() * scale;
@@ -282,7 +281,7 @@ final class KeypadSurface extends FrameLayout {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (background == null || drawBox.isEmpty()) return;
-        canvas.drawBitmap(background, bitmapCrop, drawBox, bitmapPaint);
+        canvas.drawBitmap(background, null, drawBox, bitmapPaint);
         long time = SystemClock.uptimeMillis();
         int checkpoint = canvas.save();
         canvas.translate(drawBox.left, drawBox.top);
