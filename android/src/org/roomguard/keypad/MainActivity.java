@@ -2,7 +2,9 @@ package org.roomguard.keypad;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.app.admin.DevicePolicyManager;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -17,6 +19,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -69,6 +72,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private final ArrayList<AlertDialog> dialogs = new ArrayList<>();
     private TextView status, footer;
     private Button cover, modelPicker;
+    private PopupMenu modelMenu;
     private final Button[] selectors = new Button[3];
     private final String[] models = {"Pc1550", "Pc1832", "Vista20p"};
     private final String[] shortModelNames = {"LED", "LCD", "Voice"};
@@ -83,6 +87,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private String audioStamp = "";
     private boolean practiceMode, resumed, refreshQueued;
     private boolean coverOpen = true, fullCover;
+    private boolean exitLocked, startedLockTask;
 
     private final Runnable clock = new Runnable() {
         @Override public void run() {
@@ -99,6 +104,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        startedLockTask = state != null && state.getBoolean("startedLockTask");
         if (getResources().getConfiguration().smallestScreenWidthDp < 600)
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         preferences = getSharedPreferences("keypad", MODE_PRIVATE);
@@ -135,6 +141,10 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         super.onResume();
         refreshUpdates();
     }
+    @Override public void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("startedLockTask", startedLockTask);
+    }
     @Override public void onStop() {
         resumed = false;
         wall.refreshSensor(false);
@@ -160,7 +170,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         super.onStop();
     }
     @Override public void onDestroy() {
-        for (AlertDialog dialog : new ArrayList<>(dialogs)) dialog.dismiss();
+        dismissDialogs();
         updater.close();
         lan.dispose();
         audio.close();
@@ -178,7 +188,10 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) immersive();
+        if (focused) {
+            immersive();
+            syncLockTask();
+        }
     }
     @Override public void onBackPressed() {
         if (shade != null) closeZones();
@@ -188,7 +201,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
                 wall.hideMenu();
                 paint();
             } else revealControls();
-        } else super.onBackPressed();
+        } else if (canChangeKeypad()) super.onBackPressed();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -316,7 +329,12 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
 
     private void chooseModel() {
+        if (!canChangeKeypad()) return;
         PopupMenu menu = new PopupMenu(this, modelPicker);
+        modelMenu = menu;
+        menu.setOnDismissListener(dismissed -> {
+            if (modelMenu == dismissed) modelMenu = null;
+        });
         for (int i = 0; i < models.length; i++)
             menu.getMenu().add(0, i, i, friendly(models[i]));
         menu.setOnMenuItemClickListener(item -> {
@@ -349,7 +367,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         if (sleep && !black) {
             wall.hideMenu();
             closeZones();
-            for (AlertDialog dialog : new ArrayList<>(dialogs)) if (dialog.isShowing()) dialog.dismiss();
+            dismissDialogs();
         }
         black = sleep;
         boolean showMenu = !enabled || (!black && wall.menu(now));
@@ -382,6 +400,12 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         }
     }
 
+    private void dismissDialogs() {
+        if (modelMenu != null) modelMenu.dismiss();
+        for (AlertDialog dialog : new ArrayList<>(dialogs)) dialog.dismiss();
+        dialogs.clear();
+    }
+
     private void showDialog(AlertDialog dialog) {
         wall.interact();
         wall.hideMenu();
@@ -405,6 +429,52 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private boolean usesHost() { return !homeMode && lan.paired() && !practiceMode; }
     private LocalPanel localPanel() { return homeMode ? homePanel : practice; }
 
+    private boolean canChangeKeypad() {
+        if (!exitLocked) return true;
+        Toast.makeText(this, "Disarm or clear the active alarm first.", Toast.LENGTH_SHORT).show();
+        return false;
+    }
+
+    private void updateExitLock(boolean paired, boolean fresh) {
+        String phase = display.optString("status");
+        boolean active = display.optBoolean("protection_active") || display.optBoolean("armed")
+            || phase.equals("Exit") || phase.equals("Armed") || phase.equals("Entry") || phase.equals("Alarm");
+        if (paired || homeMode) {
+            String key = paired ? "lastHostProtectionActive" : "lastHomeProtectionActive";
+            boolean lastActive = preferences.getBoolean(key, false);
+            boolean confirmed = paired ? fresh && display.has("armed") : home.ready() && home.canSwitch();
+            // A stale or unavailable panel can't confirm that the alarm was disarmed.
+            if (!confirmed) active |= lastActive;
+            if (lastActive != active) preferences.edit().putBoolean(key, active).apply();
+        }
+        if (exitLocked == active) return;
+        exitLocked = active;
+        if (active) dismissDialogs();
+        syncLockTask();
+    }
+
+    private void syncLockTask() {
+        if (!resumed || !hasWindowFocus() || exitLocked == startedLockTask) return;
+        ActivityManager tasks = getSystemService(ActivityManager.class);
+        int mode = tasks.getLockTaskModeState();
+        try {
+            if (exitLocked) {
+                DevicePolicyManager policy = getSystemService(DevicePolicyManager.class);
+                // Unmanaged devices can use Android's manual app pinning.
+                if (mode == ActivityManager.LOCK_TASK_MODE_NONE && policy.isLockTaskPermitted(getPackageName())) {
+                    startLockTask();
+                    startedLockTask = true;
+                }
+            } else {
+                // Leave system pinning and any administrator-started kiosk alone.
+                if (mode != ActivityManager.LOCK_TASK_MODE_PINNED) stopLockTask();
+                startedLockTask = false;
+            }
+        } catch (IllegalStateException | SecurityException failure) {
+            Log.w("RoomGuard", "Android could not change keypad lock task mode", failure);
+        }
+    }
+
     private void activateHome() {
         lan.stop();
         homeMode = true;
@@ -419,6 +489,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
 
     private void selectModel(String model) {
+        if (!canChangeKeypad()) return;
         wall.hideMenu();
         if (usesHost()) {
             if (shownModel.equals(model)) {
@@ -519,6 +590,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             display = new JSONObject();
             set(status, lan.pairing() ? "Pairing…" : "Connecting…");
         }
+        updateExitLock(paired, fresh);
         shownModel = display.optString("model", localPanel().model());
         paintWall(local || fresh);
         if (!black) {
@@ -754,6 +826,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
 
     private void settings() {
+        if (!canChangeKeypad()) return;
         LinearLayout form = form();
         form.addView(hint(homeMode ? "Home Assistant supplies the alarm and sensor status." : usesHost()
             ? "Your RoomGuard host manages sensors and panel programming."
@@ -1096,6 +1169,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     }
 
     private boolean canLeavePractice() {
+        if (!canChangeKeypad()) return false;
         if (homeMode && home.canSwitch() && !homePanel.active()) return true;
         if (!homeMode && (usesHost() || !practice.active())) return true;
         error("Disarm or clear the active alarm before switching connections.");
@@ -1227,9 +1301,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     @Override public void changed() { paint(); }
     @Override public void joined() {
         wall.interact();
-        if (pairingNotice != null) {
-            for (AlertDialog dialog : new ArrayList<>(dialogs)) if (dialog.isShowing()) dialog.dismiss();
-        }
+        if (pairingNotice != null) dismissDialogs();
         paint();
     }
     @Override public void error(String message) {

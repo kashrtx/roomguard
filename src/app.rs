@@ -186,6 +186,51 @@ fn brand(ui: &mut egui::Ui) {
     ui.label(RichText::new("RoomGuard").font(theme::semi(17.0)).color(theme::TEXT));
 }
 
+fn status_details(view: &View, quiet_intrusion: bool) -> String {
+    let mut details = Vec::new();
+    if let Some((false, error)) = &view.home.service_notice {
+        details.push(error.as_str());
+    }
+    if view.panel_link != crate::home_assistant::PanelLink::Independent && !view.physical_unavailable {
+        details.push(if view.panel_link == crate::home_assistant::PanelLink::TwoWay { "Two-way panel" } else { "Linked panel" });
+    }
+    if view.armed && quiet_intrusion {
+        details.push("Quiet intrusion");
+    }
+    if !view.status_detail.is_empty() {
+        details.push(&view.status_detail);
+    }
+    details.join(" · ")
+}
+
+fn panel_status(ui: &mut egui::Ui, view: &View, details: &str) {
+    let width = ui.available_width();
+    let title_font = theme::semi(15.0);
+    let title_height = ui.fonts(|fonts| fonts.row_height(&title_font)).max(10.0);
+    let detail = (!details.is_empty()).then(|| {
+        let mut job = egui::text::LayoutJob::simple(details.to_owned(), theme::regular(13.0), theme::MUTED, width);
+        job.wrap.max_rows = 2;
+        ui.fonts(|fonts| fonts.layout_job(job))
+    });
+    let height = title_height + detail.as_ref().map_or(0.0, |galley| galley.size().y + 1.0);
+    ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let color = views::status_color(view.status);
+        ui.allocate_ui_with_layout(Vec2::new(width, title_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let (light, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            if view.bell || view.status == StatusKind::Entry {
+                paint::glow(ui.painter(), light.center(), 10.0, paint::alpha(color, 0.42));
+            }
+            ui.painter().circle_filled(light.center(), 3.5, color);
+            ui.add(egui::Label::new(RichText::new(&view.status_title).font(title_font).color(color)).truncate())
+                .on_hover_text(&view.status_title);
+        });
+        if let Some(detail) = detail {
+            ui.label(detail).on_hover_text(details);
+        }
+    });
+}
+
 impl RoomGuardApp {
     pub fn new(cc: &eframe::CreationContext<'_>, shots: Option<PathBuf>, minimized: bool, export: Option<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
@@ -308,52 +353,17 @@ impl RoomGuardApp {
     fn top_bar(&mut self, ctx: &egui::Context, view: &View, layout_locked: bool, changed: &mut bool) {
         let compact = ctx.screen_rect().width() < WIDE_LAYOUT;
         let network_keypad = self.engine.lan.mode == crate::lan::Mode::Keypad;
+        let details = status_details(view, self.cfg.operator.quiet_intrusion && !network_keypad);
+        let details_below = compact && !details.is_empty() && !layout_locked && !self.cfg.ui.keypad_only;
+        let row_height = if details_below { 40.0 } else { 62.0 };
         egui::TopBottomPanel::top("top-bar")
             .exact_height(62.0)
             .frame(egui::Frame::none().fill(theme::BG).inner_margin(egui::Margin::symmetric(16.0, 0.0)))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), row_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     brand(ui);
                     ui.add_space(12.0);
-                    let reserve = if layout_locked || self.cfg.ui.keypad_only {
-                        270.0
-                    } else if compact {
-                        540.0
-                    } else {
-                        530.0
-                    };
-                    let status_width = (ui.available_width() - reserve).clamp(206.0, 390.0);
-                    ui.allocate_ui_with_layout(egui::vec2(status_width, 40.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_max_width(status_width);
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        let color = views::status_color(view.status);
-                        ui.horizontal(|ui| {
-                            let (light, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            if view.bell || view.status == StatusKind::Entry {
-                                paint::glow(ui.painter(), light.center(), 10.0, paint::alpha(color, 0.42));
-                            }
-                            ui.painter().circle_filled(light.center(), 3.5, color);
-                            ui.add(egui::Label::new(RichText::new(&view.status_title).font(theme::semi(15.0)).color(color)).truncate())
-                                .on_hover_text(&view.status_title);
-                        });
-                        let mut detail = Vec::new();
-                        if view.panel_link != crate::home_assistant::PanelLink::Independent && !view.physical_unavailable {
-                            detail.push(if view.panel_link == crate::home_assistant::PanelLink::TwoWay { "Two-way panel" } else { "Linked panel" });
-                        }
-                        if view.armed && self.cfg.operator.quiet_intrusion && !network_keypad {
-                            detail.push("Quiet intrusion");
-                        }
-                        if !view.status_detail.is_empty() {
-                            detail.push(&view.status_detail);
-                        }
-                        if let Some((false, err)) = &view.home.service_notice {
-                            detail.insert(0, err);
-                        }
-                        if !detail.is_empty() {
-                            let detail = detail.join(" · ");
-                            ui.add(egui::Label::new(theme::muted(&detail)).truncate()).on_hover_text(detail);
-                        }
-                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if layout_locked {
                             let message = if view.following_panel { "Layout locked · Disarm at panel" } else { "Layout locked · Disarm to unlock" };
@@ -414,8 +424,14 @@ impl RoomGuardApp {
                                 }
                             }
                         }
+                        // Lay out the controls first so the status can use the entire gap.
+                        ui.add_space(12.0);
+                        panel_status(ui, view, if details_below { "" } else { &details });
                     });
                 });
+                if details_below {
+                    ui.add(egui::Label::new(theme::muted(&details)).truncate()).on_hover_text(&details);
+                }
             });
         if view.ha_external_siren {
             egui::TopBottomPanel::top("external-siren")

@@ -3,6 +3,13 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [2.4.6]
+
+- The desktop header shows the full camera fault message when space allows. Details wrap beside the toolbar or move to their own row in compact windows.
+- Android blocks Back from leaving the keypad and locks settings and panel switching during arming or an active alarm. The lock remains while armed, including through a connection drop.
+- Managed Android tablets can also block Home and Recents until disarmed. On personal devices, Android's screen pinning provides a separate PIN-protected lock.
+- The home alarm setup guide covers wall tablets, always-on hosts, EnvisaLink, and network sirens.
+
 ## [2.4.5]
 
 - Desktop hosts recheck Home Assistant around the end of exit and entry delays, so paired keypads can pick up the confirmed state promptly even if a live update was missed. Keypads show when Home Assistant is still confirming arming.

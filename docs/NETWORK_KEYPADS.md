@@ -39,6 +39,13 @@ Open **Settings → Wall Keypad mode**. The display shows the keypad by itself o
 - **Black screen** defaults to two minutes. The display first dims, then goes completely black while keypad sounds and host sync continue. Tap once to wake. Entry delay or a new alarm also wakes the display.
 - **Shift keypad slightly while idle** moves the panel and its touch targets together. The shift and black timeout reduce how long the same pixels stay lit. Display wear still depends on the hardware and brightness.
 
+### Keep the keypad open while armed
+
+The Android keypad blocks Back from leaving RoomGuard and locks settings and panel switching during the exit countdown, while armed, and during an active alarm. You can still use the keypad and view zones. Disarm or clear the active alarm to regain access. If the host or Home Assistant disconnects, RoomGuard holds its last known armed lock until it can confirm the panel's state.
+
+- **Personal phone or tablet.** For extra protection from Home or Recents, search Android Settings for **App pinning** or **Screen pinning**. Enable the option that requires your device PIN to unpin. Open RoomGuard, go to Recents, tap its app icon, and choose **Pin**. Android manages this pin separately, so you unpin manually.
+- **Managed wall tablet.** In your device management tool, allow `org.roomguard.keypad` to use Android Lock Task and keep Home and Overview disabled in the policy. Open RoomGuard while disarmed and test an arm/disarm cycle. RoomGuard starts and ends its kiosk session with the alarm state. Use your management tool to recover the tablet if the panel stays unreachable.
+
 ## Add a satellite webcam
 
 1. On the satellite desktop, enable **Share this webcam as a motion sensor** before requesting approval.

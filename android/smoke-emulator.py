@@ -163,10 +163,18 @@ find("Six-digit pairing code")
 check_screenshot("roomguard-android-pairing")
 press("Close")
 keypad = elements()
+settings_button = next(node for node in keypad if "Settings" in (node.get("text"), node.get("content-desc")))
 rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "2 Away"), keypad)
 wait_for_exit_countdown()
+adb("shell", "input", "keyevent", "KEYCODE_BACK")
+# Use the saved touch targets while the countdown is animating. Opening
+# Settings or leaving the activity would prevent the OFF sequence from working.
+adb("shell", "input", "tap", *center(settings_button))
 rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "1 Off"), keypad)
 find("Ready to arm", exact=False)
+press("Settings")
+find("Keypad settings")
+press("Done")
 print("Landscape, all three desktop-art keypads, cover masking, the zone drawer, short-code dialog, and native code entry passed.")
 
 # Wall mode starts with an open panel at natural proportions and temporary controls.
