@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import socketserver
 import struct
@@ -446,16 +447,21 @@ try:
     with home_assistant_fixture(drop_armed_event=True) as (port, token, commands, errors, arm_finish, ready):
         host.terminate()
         host.wait(timeout=15)
-        path = profile / 'config.json'
-        config = json.loads(path.read_text())
+        # A fresh test profile has no recovery copy to overwrite the fixture.
+        # Keep the existing host identity so the Android pairing can reconnect.
+        linked_profile = profile / 'linked'
+        linked_profile.mkdir()
+        shutil.copyfile(profile / 'network-host.json', linked_profile / 'network-host.json')
+        config = json.loads((profile / 'config.json').read_text())
         config['home_assistant'] = {
             'enabled': True, 'url': f'http://127.0.0.1:{port}', 'token': token,
             'follow_panel': 'alarm_control_panel.test_alarm',
             'panel_sync': 'TwoWay', 'publish_status': False,
         }
-        path.write_text(json.dumps(config))
+        (linked_profile / 'config.json').write_text(json.dumps(config))
+        env['ROOMGUARD_DATA_DIR'] = str(linked_profile)
         host = desktop()
-        assert ready.wait(20), 'Desktop did not request the Home Assistant baseline'
+        assert ready.wait(20), f'Desktop did not request the Home Assistant baseline. Fixture errors: {errors}'
         find('RoomGuard · Connected')
         find('Ready to arm', substring=True)
         keys(('1 Off', '2 Away', '3 Stay', '4 Max', '3 Stay', '3 Stay'))
@@ -481,5 +487,4 @@ finally:
         host.terminate()
         host.wait(timeout=15)
     # Do not keep the test host's identity, pairing credentials, or temporary invitation.
-    import shutil
     shutil.rmtree(profile)
