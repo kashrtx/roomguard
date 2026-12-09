@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the installed release APK's actual layouts and keypad touch targets."""
 import re
+from pathlib import Path
 import subprocess
 import sys
 import struct
@@ -93,11 +94,18 @@ def wait_for_screen_text(label):
     end = time.monotonic() + 18
     while time.monotonic() < end:
         shot = adb("exec-out", "screencap", "-p")
+        header = subprocess.check_output(
+            ["convert", "png:-", "-gravity", "north", "-crop", "100%x24%+0+0", "+repage",
+             "-resize", "200%", "png:-"], input=shot
+        )
         text = subprocess.check_output(
-            ["tesseract", "stdin", "stdout", "--psm", "11"], input=shot, stderr=subprocess.DEVNULL
+            ["tesseract", "stdin", "stdout", "--psm", "11"], input=header, stderr=subprocess.DEVNULL
         ).decode()
-        if label.casefold() in text.casefold():
+        if label.casefold() in " ".join(text.casefold().split()):
             return
+    Path("roomguard-android-arm-failure.png").write_bytes(shot)
+    print("Screen header:", text.strip(), flush=True)
+    print(adb("logcat", "-d", "-t", "1200", "-s", "AndroidRuntime:E", "ActivityManager:I", "libc:F").decode(errors="replace"), flush=True)
     raise AssertionError("Missing on-screen text: " + label)
 
 
