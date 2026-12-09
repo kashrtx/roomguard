@@ -1,0 +1,103 @@
+name: Verify and publish RoomGuard 2.4.4
+
+on:
+  push:
+    branches: ['release-check/2.4.4']
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  RELEASE_RUN: '48268131499'
+  RELEASE_TAG: v2.4.4
+  RELEASE_SOURCE: 7c4cc53e1ef143b9efa42dac8a98f31998e9a1ae
+  APK_SHA256: 4af44d10e58f5b1d0a74fa8408ab779961650a3c7f59ffe9a3fa53f3e7720b4a
+
+jobs:
+  android-lan:
+    name: Exercise Android LAN with the release builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          name: roomguard-linux-x86_64
+          path: linux-release
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          name: roomguard-android.apk
+          path: android-release
+      - name: Prepare the emulator and verify the release APK
+        run: |
+          printf '%s  %s\n' "$APK_SHA256" android-release/roomguard-android.apk | sha256sum --check
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xclip xdotool tesseract-ocr imagemagick python3-pil libasound2t64 libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libx11-xcb1
+          chmod +x linux-release/roomguard-linux-x86_64
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 android/smoke-lan.py android-release/roomguard-android.apk "$PWD/linux-release/roomguard-linux-x86_64"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-connection-check
+          path: qa-results/
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish the verified hotfix
+    needs: android-lan
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Verify the tested release source and platform builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$RELEASE_SOURCE"
+          test "$(gh run view "$RELEASE_RUN" --json headSha --jq .headSha)" = "$RELEASE_SOURCE"
+          gh run view "$RELEASE_RUN" --json jobs | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] as $passed |
+            (["Build Windows","Build macOS","Build Linux","Build and exercise Android keypad"] - $passed) == []'
+          git diff --exit-code "$RELEASE_SOURCE" "$GITHUB_SHA" -- . ':(exclude)android/smoke-lan.py' ':(exclude).github/workflows/recheck-2.4.4.yml'
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          path: dist
+          pattern: roomguard-*
+          merge-multiple: true
+      - name: Publish the verified stable packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/release_notes.py "${RELEASE_TAG#v}" > "$RUNNER_TEMP/notes.md"
+          printf '%s  %s\n' "$APK_SHA256" dist/roomguard-android.apk | sha256sum --check
+          assets=(dist/roomguard-android.apk dist/roomguard-linux-x86_64 dist/roomguard-macos-universal.dmg dist/roomguard-windows-x86_64.exe)
+          for file in "${assets[@]}"; do
+            test -s "$file"
+          done
+          gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --draft --title "RoomGuard $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release edit "$RELEASE_TAG" --draft=false --latest
