@@ -79,14 +79,26 @@ def black_screen():
 
 
 
-def rapid(labels):
-    ui = elements()
+def rapid(labels, ui):
     commands = []
     for label in labels:
         control = next(node for node in ui if node.get("content-desc") == label)
         x, y, right, bottom = map(int, re.findall(r"\d+", control.get("bounds")))
         commands.append(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
     adb("shell", "; ".join(commands))
+
+
+def wait_for_screen_text(label):
+    # The animated countdown changes faster than UI Automator's idle window.
+    end = time.monotonic() + 18
+    while time.monotonic() < end:
+        shot = adb("exec-out", "screencap", "-p")
+        text = subprocess.check_output(
+            ["tesseract", "stdin", "stdout", "--psm", "11"], input=shot, stderr=subprocess.DEVNULL
+        ).decode()
+        if label.casefold() in text.casefold():
+            return
+    raise AssertionError("Missing on-screen text: " + label)
 
 
 def check_screenshot(name):
@@ -142,9 +154,10 @@ press_scrolling("Join a RoomGuard host")
 find("Six-digit pairing code")
 check_screenshot("roomguard-android-pairing")
 press("Close")
-rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "2 Away"))
-find("Exit delay", exact=False)
-rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "1 Off"))
+keypad = elements()
+rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "2 Away"), keypad)
+wait_for_screen_text("Exit delay")
+rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "1 Off"), keypad)
 find("Ready to arm", exact=False)
 print("Landscape, all three desktop-art keypads, cover masking, the zone drawer, short-code dialog, and native code entry passed.")
 
