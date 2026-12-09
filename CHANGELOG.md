@@ -3,13 +3,19 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
-## Unreleased
+## [2.4.3]
 
-- Desktop gives the keypad more room, with clearer status, a cleaner camera and activity layout, and sidebars that open on demand in smaller windows.
-- Settings, pairing, setup, and zone controls use more readable text and clearer action placement.
-- Android uses the same console colors, with larger controls, a compact layout for larger text, and a redesigned zone drawer. Wall Keypad mode keeps temporary controls and the black idle display.
-- Classic LED and GuardSeries LCD now show a smooth status-light glow on Android in day and night lighting.
-- Network keypads check more often in the final second of exit delay and show a confirmation message while waiting for the host to finish arming.
+### Desktop and Android refresh
+
+- The desktop keypad has more room, and the camera, zone, and activity panels open on demand in smaller windows. Settings have clearer labels, and setup previews all three keypad faces.
+- Android has larger touch controls, a layout that adapts to larger text, and easier access to pairing and Home Assistant. Wall Keypad controls stay clear of the keypad when shown and disappear automatically.
+- The Classic LED and GuardSeries LCD status lights on Android now fade smoothly in both day and night modes.
+
+### Arming countdown sync
+
+- The desktop host publishes the Armed state as soon as its exit delay finishes. Network keypads check more frequently in the final second and show a confirmation message if they are still waiting for the host.
+
+Update the desktop host and Android keypad to get both sides of the countdown fix. Existing pairings can reconnect after updating.
 
 ## [2.4.2] - 2026-12-07
 
