@@ -217,7 +217,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    name: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/experimental/roomguard') && 'Publish release' || 'Verify release packages and notes' }}
+    name: Verify packages and notes
     needs: [build, android, android-lan]
     if: always() && needs.build.result == 'success' && needs.android.result == 'success' && (needs.android-lan.result == 'success' || (github.ref == 'refs/heads/experimental/roomguard' && needs.android-lan.result == 'skipped'))
     runs-on: ubuntu-latest

@@ -54,15 +54,25 @@ def screenshot():
     return subprocess.check_output(['import', '-window', 'root', 'png:-'], env=env)
 
 
-def desktop_word(name, case_sensitive=False):
+def desktop_word(name, case_sensitive=False, crop=None):
+    png = screenshot()
+    left, top, scale = 0, 0, 1
+    if crop is not None:
+        left, top, right, bottom = crop
+        scale = 2
+        region = Image.open(io.BytesIO(png)).crop(crop)
+        region = region.resize(((right - left) * scale, (bottom - top) * scale), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        region.save(buffer, format='PNG')
+        png = buffer.getvalue()
     raw = subprocess.check_output(['tesseract','stdin','stdout','--psm','11','tsv'],
-                                  input=screenshot(), env=env, stderr=subprocess.DEVNULL)
+                                  input=png, env=env, stderr=subprocess.DEVNULL)
     for row in csv.DictReader(io.StringIO(raw.decode()), delimiter='\t'):
         content = row['text']
         matches = content == name if case_sensitive else content.casefold() == name.casefold()
         if matches:
             x, y, width, height = (int(row[k]) for k in ('left','top','width','height'))
-            return x + width // 2, y + height // 2
+            return left + (x + width // 2) // scale, top + (y + height // 2) // scale
     return None
 
 
@@ -312,16 +322,19 @@ try:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as beacon:
         beacon.sendto(b'RoomGuard seeking 1 TestTablet', ('127.0.0.1', 37854))
         wait_for(lambda: desktop_word('TestTablet'), 12)
-    for _ in range(5):
-        button = wait_for(lambda:desktop_word('Generate'))
-        click_desktop(button)
-        copy = desktop_word('Copy')
-        if copy:
-            click_desktop(copy)
-            break
-    else:
-        raise AssertionError('Desktop code did not generate')
-    code = subprocess.check_output(['xclip','-o','-selection','clipboard'],env=env).decode().strip()
+    generate = wait_for(lambda: desktop_word('Generate'))
+    click_desktop(generate)
+
+    def copy_pairing_code_button():
+        # The large PIN digits and the smaller Copy label share a row. Isolate
+        # the label so OCR doesn't merge it into the digits in the full window.
+        x, y = generate
+        label = (x + 77, y + 20, x + 297, y + 74)
+        return desktop_word('Copy', crop=label) or desktop_word('Copy')
+
+    click_desktop(wait_for(copy_pairing_code_button, 15))
+    code = subprocess.check_output(['xclip','-o','-selection','clipboard'],
+                                   env=env, timeout=5).decode().strip()
     assert re.fullmatch(r'[0-9]{6}',code), 'Code length or formatting is incorrect'
 
     adb('install', '-r', sys.argv[1])
