@@ -2,7 +2,8 @@ name: Release
 
 # Push a tag like v2.0.0 to build every platform and publish a release with
 # the notes for that version taken from CHANGELOG.md. The experimental
-# branch publishes prereleases with a separate update channel.
+# branch publishes prereleases with a separate update channel. Dispatch this
+# workflow from a review branch to run the stable release checks without publishing.
 on:
   push:
     tags: ['v*']
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -28,7 +29,6 @@ jobs:
           - name: macOS
             os: macos-15
             asset: roomguard-macos-universal.dmg
-    if: github.ref_type == 'tag' || github.ref == 'refs/heads/experimental/roomguard'
     runs-on: ${{ matrix.os }}
     env:
       ROOMGUARD_REPO: ${{ github.repository }}
@@ -102,7 +102,6 @@ jobs:
 
   android:
     name: Build and exercise Android keypad
-    if: github.ref_type == 'tag' || github.ref == 'refs/heads/experimental/roomguard'
     runs-on: ubuntu-latest
     env:
       ROOMGUARD_REPO: ${{ github.repository }}
@@ -125,25 +124,36 @@ jobs:
         run: |
           android/build-apk.sh "$RUNNER_TEMP/roomguard-android-unsigned.apk"
           unzip -tq "$RUNNER_TEMP/roomguard-android-unsigned.apk"
-      - name: Verify the signed release APK
-        if: github.ref_type == 'tag'
+      - name: Prepare and verify the APK for emulator tests
+        if: github.ref != 'refs/heads/experimental/roomguard'
         run: |
-          git fetch --no-tags --depth=1 origin "refs/heads/release-assets/${GITHUB_REF_NAME#v}"
-          git show FETCH_HEAD:roomguard-android.apk > "$RUNNER_TEMP/roomguard-android.apk"
-          expected='7ce6707a48364c3758c4fe5bda79818710d789362daa6f92ca2e287bbd60e0d7'
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          "$tools/apksigner" verify --min-sdk-version 23 --print-certs "$RUNNER_TEMP/roomguard-android.apk" | grep -F "$expected"
-          "$tools/aapt2" dump badging "$RUNNER_TEMP/roomguard-android.apk" | sed -n '1p' | grep -F "versionName='${GITHUB_REF_NAME#v}'"
-          mkdir -p android-dist
-          cp "$RUNNER_TEMP/roomguard-android.apk" android-dist/
+          apk="$RUNNER_TEMP/roomguard-android.apk"
+          unsigned="$RUNNER_TEMP/roomguard-android-unsigned.apk"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+            git fetch --no-tags --depth=1 origin "refs/heads/release-assets/$version"
+            git show FETCH_HEAD:roomguard-android.apk > "$apk"
+            expected='7ce6707a48364c3758c4fe5bda79818710d789362daa6f92ca2e287bbd60e0d7'
+            "$tools/apksigner" verify --min-sdk-version 23 --print-certs "$apk" | grep -F "$expected"
+          else
+            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+            keytool -genkeypair -keystore "$RUNNER_TEMP/emulator.p12" -storetype PKCS12 \
+              -alias roomguard-emulator -storepass emulator-only -keyalg RSA -keysize 2048 \
+              -validity 2 -dname 'CN=RoomGuard Emulator Test'
+            "$tools/apksigner" sign --ks "$RUNNER_TEMP/emulator.p12" --ks-pass pass:emulator-only \
+              --out "$apk" "$unsigned"
+            "$tools/apksigner" verify --min-sdk-version 23 "$apk"
+          fi
+          "$tools/aapt2" dump badging "$apk" | sed -n '1p' | grep -F "versionName='$version'"
       - name: Enable Android emulator acceleration
-        if: github.ref_type == 'tag'
+        if: github.ref != 'refs/heads/experimental/roomguard'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
-        if: github.ref_type == 'tag'
+        if: github.ref != 'refs/heads/experimental/roomguard'
         with:
           api-level: 30
           arch: x86_64
@@ -152,12 +162,12 @@ jobs:
           disable-animations: true
           script: python3 android/smoke-emulator.py "$RUNNER_TEMP/roomguard-android.apk"
       - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
+        if: github.ref != 'refs/heads/experimental/roomguard'
         with:
           name: roomguard-android.apk
-          path: android-dist/roomguard-android.apk
+          path: ${{ runner.temp }}/roomguard-android.apk
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_type == 'tag'
+        if: always() && github.ref != 'refs/heads/experimental/roomguard'
         with:
           name: android-smoke-screenshots
           path: roomguard-android-*.png
@@ -165,7 +175,7 @@ jobs:
 
   android-lan:
     name: Exercise Android LAN with the release builds
-    if: github.ref_type == 'tag'
+    if: github.ref != 'refs/heads/experimental/roomguard'
     needs: [build, android]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -207,9 +217,12 @@ jobs:
           if-no-files-found: ignore
 
   publish:
+    name: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/experimental/roomguard') && 'Publish release' || 'Verify release packages and notes' }}
     needs: [build, android, android-lan]
-    if: always() && needs.build.result == 'success' && needs.android.result == 'success' && (needs.android-lan.result == 'success' || (github.ref_type != 'tag' && needs.android-lan.result == 'skipped'))
+    if: always() && needs.build.result == 'success' && needs.android.result == 'success' && (needs.android-lan.result == 'success' || (github.ref == 'refs/heads/experimental/roomguard' && needs.android-lan.result == 'skipped'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
@@ -217,14 +230,17 @@ jobs:
           path: dist
           pattern: roomguard-*
           merge-multiple: true
-      - name: Check tagged release files and notes
-        if: github.ref_type == 'tag'
+      - name: Check release files and notes
+        if: github.ref != 'refs/heads/experimental/roomguard'
         run: |
-          grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$version" = "${GITHUB_REF_NAME#v}"
+          fi
           for asset in roomguard-android.apk roomguard-linux-x86_64 roomguard-macos-universal.dmg roomguard-windows-x86_64.exe; do
             test -s "dist/$asset"
           done
-          python3 tools/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
+          python3 tools/release_notes.py "$version" > notes.md
       - uses: softprops/action-gh-release@v2
         if: github.ref_type == 'tag'
         with:
