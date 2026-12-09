@@ -3,7 +3,7 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
-## [2.4.4]
+## [2.4.5]
 
 - Desktop hosts recheck Home Assistant around the end of exit and entry delays, so paired keypads can pick up the confirmed state promptly even if a live update was missed. Keypads show when Home Assistant is still confirming arming.
 - Paired Android keypads send keypresses sooner. A disarm code can carry through the exit-to-armed transition, and the voice keypad accepts code + STAY + STAY for NIGHT-STAY across consecutive network updates.

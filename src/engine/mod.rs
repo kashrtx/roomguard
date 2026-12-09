@@ -3267,7 +3267,7 @@ mod network_tests {
     fn vista_night_stay_uses_one_command_even_when_taps_span_polls() {
         let now = Instant::now();
         for split in [true, false] {
-            let mut engine = network_engine(Model::Vista20p, now);
+            let mut engine = network_engine(Model::Vista20p, now - Duration::from_secs(30));
             engine.panel.set_panel_link(ha::PanelLink::TwoWay, now);
             engine.panel.sync_physical_panel(Some(ha::AlarmState::Disarmed), false, now);
             engine.publish(now, 0);
@@ -3277,7 +3277,7 @@ mod network_tests {
                 let stay_epoch = engine.lan_epoch;
                 remote(&mut engine, "other keypad", stay_epoch, &[3], now);
                 assert!(!engine.panel.vista_night);
-                remote(&mut engine, "tablet", epoch, &[3], now + Duration::from_millis(120));
+                remote(&mut engine, "tablet", epoch, &[3], now + Duration::from_millis(350));
             } else {
                 remote(&mut engine, "tablet", epoch, &[1, 2, 3, 4, 3, 3], now);
             }

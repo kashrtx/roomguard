@@ -1884,7 +1884,7 @@ impl Panel {
             if self.model == Model::Vista20p && how == ArmHow::StayKey {
                 // Allow the second STAY tap to select NIGHT before sending an
                 // arm service. Some HA panels will reject a change mid-arming.
-                self.ha_pending_stay = Some((now + Duration::from_millis(450), command));
+                self.ha_pending_stay = Some((now + Duration::from_millis(750), command));
             } else {
                 self.out.push(Out::HaPanelCmd(command));
             }

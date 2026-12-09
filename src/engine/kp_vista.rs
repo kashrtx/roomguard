@@ -670,6 +670,7 @@ impl Panel {
         if !matches!(self.vista_mode, VistaKp::Normal | VistaKp::NightWait { .. }) || !matches!(command, 1 | 2 | 3 | 4 | 7 | 9) {
             return;
         }
+        self.vista_prev_key = now;
         if code.is_empty() && matches!(command, 2 | 3 | 4 | 7) {
             self.vista_mode = self.kv_command(String::new(), 0, true, Key::Digit(command), now);
             return;

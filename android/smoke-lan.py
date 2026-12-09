@@ -465,7 +465,10 @@ try:
         find('RoomGuard · Connected')
         find('Ready to arm', substring=True)
         keys(('1 Off', '2 Away', '3 Stay', '4 Max', '3 Stay', '3 Stay'))
-        wait_for(lambda: arm_finish, 6)
+        try:
+            wait_for(lambda: arm_finish, 6)
+        except AssertionError as error:
+            raise AssertionError(f'No NIGHT-STAY request arrived. Commands: {commands}. Fixture errors: {errors}') from error
         wait_for(lambda: any(node.get('text', '').casefold().startswith('armed night') for node in elements()), 9)
         assert time.monotonic() - arm_finish[0] < 5, 'Keypad waited for the regular HA refresh after arming'
         keys(off)
