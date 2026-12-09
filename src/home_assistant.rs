@@ -872,6 +872,7 @@ struct Connection {
 
 #[derive(Clone, Debug)]
 enum CallKind {
+    RefreshStates,
     Alarm { action: AlarmAction, code: Option<String> },
     Output { on: bool },
     EspHomeKeypress { service: String, keys: String, partition: Option<u8> },
@@ -909,6 +910,10 @@ impl Handle {
             entity_id,
             kind: CallKind::Alarm { action, code },
         });
+    }
+
+    pub fn refresh_states(&self, epoch: u64) {
+        let _ = self.calls.send(ServiceCall { epoch, entity_id: String::new(), kind: CallKind::RefreshStates });
     }
 
     pub fn set_output(&self, epoch: u64, entity_id: String, on: bool) {
@@ -1140,6 +1145,7 @@ fn state_change(message: &Value) -> Option<(String, Option<Entity>)> {
 
 fn service_call_payload(id: u64, call: &ServiceCall) -> Option<Value> {
     match &call.kind {
+        CallKind::RefreshStates => None,
         CallKind::Alarm { action, code } => {
             let mut service_data = serde_json::Map::new();
             if let Some(code) = code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -1291,7 +1297,7 @@ fn session(
     let mut next_id = 2u64;
     let mut active_ping: Option<(u64, Instant)> = None;
     let mut next_ping = Instant::now() + Duration::from_secs(6);
-    let mut refresh_id: Option<u64> = None;
+    let mut refresh: Option<(u64, Instant)> = None;
     let mut next_refresh = Instant::now() + Duration::from_secs(10);
     let mut services_id: Option<u64> = None;
     let mut services_at: Option<Instant> = None;
@@ -1311,6 +1317,10 @@ fn session(
                 if call.epoch != cfg.epoch {
                     continue;
                 }
+                if matches!(call.kind, CallKind::RefreshStates) {
+                    next_refresh = now;
+                    continue;
+                }
                 next_id += 1;
                 if let Some(payload) = service_call_payload(next_id, &call) {
                     send(&mut socket, payload)?;
@@ -1323,10 +1333,14 @@ fn session(
                 send(&mut socket, json!({"id":next_id,"type":"get_services"}))?;
                 services_id = Some(next_id);
             }
-            if refresh_id.is_none() && now >= next_refresh {
+            if refresh.is_some_and(|(_, sent)| now.saturating_duration_since(sent) >= Duration::from_secs(3)) {
+                refresh = None;
+                buffered.clear();
+            }
+            if refresh.is_none() && now >= next_refresh {
                 next_id += 1;
                 send(&mut socket, json!({"id":next_id,"type":"get_states"}))?;
-                refresh_id = Some(next_id);
+                refresh = Some((next_id, now));
             }
         }
         if let Some((_, sent_at)) = active_ping {
@@ -1353,17 +1367,7 @@ fn session(
                 .filter_map(|state| serde_json::from_value::<Entity>(state.clone()).ok())
                 .map(|entity| (entity.entity_id.clone(), entity))
                 .collect();
-            for (id, entity) in std::mem::take(&mut buffered) {
-                match entity {
-                    Some(entity) if entities.get(&id).map_or(true, |baseline| baseline.last_updated <= entity.last_updated) => {
-                        entities.insert(id, entity);
-                    }
-                    None => {
-                        entities.remove(&id);
-                    }
-                    _ => {}
-                }
-            }
+            merge_buffered_states(&mut entities, &mut buffered);
             emit(engine, cfg.epoch, Update::Snapshot(entities));
             online = true;
             next_refresh = Instant::now() + Duration::from_secs(10);
@@ -1374,19 +1378,21 @@ fn session(
                 let svcs = extract_esphome_services(&message["result"]);
                 emit(engine, cfg.epoch, Update::Services(svcs));
             }
-        } else if message["type"] == "result" && refresh_id.is_some_and(|rid| message["id"] == rid) {
-            refresh_id = None;
+        } else if message["type"] == "result" && refresh.is_some_and(|(rid, _)| message["id"] == rid) {
+            refresh = None;
             next_refresh = Instant::now() + Duration::from_secs(10);
             if message["success"] == true {
                 if let Some(states) = message["result"].as_array() {
-                    let entities: Entities = states
+                    let mut entities: Entities = states
                         .iter()
                         .filter_map(|state| serde_json::from_value::<Entity>(state.clone()).ok())
                         .map(|entity| (entity.entity_id.clone(), entity))
                         .collect();
+                    merge_buffered_states(&mut entities, &mut buffered);
                     emit(engine, cfg.epoch, Update::Refresh(entities));
                 }
             }
+            buffered.clear();
         } else if message["type"] == "result" {
             if let Some(id) = message["id"].as_u64() {
                 if let Some(call) = pending_calls.remove(&id) {
@@ -1399,6 +1405,7 @@ fn session(
                         Err(detail.to_owned())
                     };
                     match call.kind {
+                        CallKind::RefreshStates => {}
                         CallKind::Alarm { action, .. } | CallKind::EspHomeAlarmState { action, .. } => {
                             emit(engine, cfg.epoch, Update::ServiceResult { action, result });
                             // Verify live panel state shortly after every outbound command in case HA
@@ -1438,10 +1445,29 @@ fn session(
             }
         } else if let Some((id, entity)) = state_change(&message) {
             if online {
+                if refresh.is_some() {
+                    buffered.insert(id.clone(), entity.clone());
+                }
                 emit(engine, cfg.epoch, Update::State { id, entity });
             } else {
                 buffered.insert(id, entity);
             }
+        }
+    }
+}
+
+fn merge_buffered_states(entities: &mut Entities, buffered: &mut BTreeMap<String, Option<Entity>>) {
+    for (id, entity) in std::mem::take(buffered) {
+        match entity {
+            Some(entity) if entities.get(&id).map_or(true, |baseline| {
+                baseline.last_updated.is_empty() || entity.last_updated.is_empty() || baseline.last_updated <= entity.last_updated
+            }) => {
+                entities.insert(id, entity);
+            }
+            None => {
+                entities.remove(&id);
+            }
+            _ => {}
         }
     }
 }

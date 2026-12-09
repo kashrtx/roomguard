@@ -145,7 +145,7 @@ impl State {
             _ => panel.brightness as f32 / 9.0,
         };
         let deadline = panel.entry.as_ref().map(|e| e.started + e.dur)
-            .or_else(|| panel.exit.map(|e| e.started + e.dur));
+            .or_else(|| panel.display_exit_deadline());
         json!({
             "model": panel.model, "status": status, "title": title, "detail": detail, "armed": panel.is_on(),
             "protection_active": panel.protection_active(now),

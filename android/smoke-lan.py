@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the installed signed APK against the actual Linux release binary."""
 import base64
+from contextlib import contextmanager
 import csv
 import hashlib
 import io
@@ -198,12 +199,21 @@ def desk_ready():
     return search.returncode == 0
 
 
-def check_home_assistant():
+@contextmanager
+def home_assistant_fixture(drop_armed_event=False):
     alarm = 'alarm_control_panel.test_alarm'
     sensor = 'binary_sensor.test_contact'
     commands = []
     errors = []
     token = 'fixture-access-token'
+    arm_finish = []
+    ready = threading.Event()
+
+    def alarm_entity(state):
+        return {'entity_id': alarm, 'state': state, 'attributes': {
+            'friendly_name': 'Test Direct Alarm', 'supported_features': 7, 'delay': 5,
+            'next_state': 'armed_night', 'code_arm_required': True,
+        }}
 
     class HomeSocket(socketserver.StreamRequestHandler):
         def handle(self):
@@ -246,19 +256,29 @@ def check_home_assistant():
                     if kind == 'ping':
                         send({'id': message['id'], 'type': 'pong'})
                         continue
+                    state = 'disarmed'
+                    if drop_armed_event and commands and commands[-1] == 'alarm_arm_night':
+                        state = 'arming' if time.monotonic() < arm_finish[-1] else 'armed_night'
                     states = [
-                        {'entity_id': alarm, 'state': 'disarmed', 'attributes': {'friendly_name': 'Test Direct Alarm'}},
+                        alarm_entity(state),
                         {'entity_id': sensor, 'state': 'on', 'attributes': {'friendly_name': 'Test Front Door', 'device_class': 'door'}},
                     ]
                     send({'id': message['id'], 'type': 'result', 'success': True,
                           'result': states if kind == 'get_states' else None})
+                    if kind == 'get_states':
+                        ready.set()
                     if kind == 'call_service':
-                        assert message['target']['entity_id'] == alarm and message['service_data']['code'] == '9876'
+                        pin = '1234' if drop_armed_event else '9876'
+                        assert message['target']['entity_id'] == alarm and message['service_data']['code'] == pin
                         service = message['service']
                         commands.append(service)
-                        state = 'armed_away' if service == 'alarm_arm_away' else 'disarmed'
-                        send({'id': 1, 'type': 'event', 'event': {'data': {
-                            'entity_id': alarm, 'new_state': {'state': state}
+                        if service == 'alarm_arm_night' and drop_armed_event:
+                            arm_finish.append(time.monotonic() + 5)
+                            state = 'arming'
+                        else:
+                            state = 'armed_away' if service == 'alarm_arm_away' else 'disarmed'
+                        send({'id': 1, 'type': 'event', 'event': {'event_type': 'state_changed', 'data': {
+                            'entity_id': alarm, 'new_state': alarm_entity(state)
                         }}})
             except (EOFError, BrokenPipeError, ConnectionResetError):
                 pass
@@ -270,39 +290,44 @@ def check_home_assistant():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            tap('Settings')
-            tap_scrolling('Home Assistant')
-            tap_scrolling('Connect Home Assistant')
-            type_text('Home Assistant URL', f'http://10.0.2.2:{server.server_address[1]}')
-            type_text('Long-lived access token', token)
-            tap_scrolling('Home Assistant alarm PIN (optional)')
-            adb('shell', 'input', 'text', '9876')
-            dismiss_keyboard()
-            tap('Connect')
-            find('Choose an alarm panel under Home Assistant.', substring=True)
-            tap_scrolling('Choose alarm panel')
-            x, y = position(find('Test Direct Alarm', substring=True))
-            adb('shell', 'input', 'tap', str(x), str(y))
-            tap_scrolling('Allow arm and disarm from this keypad')
-            tap_scrolling('Choose sensors to display')
-            x, y = position(find('Test Front Door', substring=True))
-            adb('shell', 'input', 'tap', str(x), str(y))
-            tap('Save')
-            tap('Done')
-            find('RoomGuard · Home Assistant')
-            tap('Zones')
-            find('Test Front Door')
-            find('Open')
-            tap('Close')
-            keys(('1 Off', '2 Away', '3 Stay', '4 Max', '2 Away'))
-            wait_for(lambda: commands == ['alarm_arm_away'], 12)
-            find('Armed away', substring=True)
-            keys(('1 Off', '2 Away', '3 Stay', '4 Max', '1 Off'))
-            wait_for(lambda: commands == ['alarm_arm_away', 'alarm_disarm'], 12)
-            assert not errors, errors
-            print('Android connected straight to Home Assistant, displayed a sensor, and armed and disarmed the chosen alarm.', flush=True)
+            yield server.server_address[1], token, commands, errors, arm_finish, ready
         finally:
             server.shutdown()
+
+
+def check_home_assistant():
+    with home_assistant_fixture() as (port, token, commands, errors, _, _):
+        tap('Settings')
+        tap_scrolling('Home Assistant')
+        tap_scrolling('Connect Home Assistant')
+        type_text('Home Assistant URL', f'http://10.0.2.2:{port}')
+        type_text('Long-lived access token', token)
+        tap_scrolling('Home Assistant alarm PIN (optional)')
+        adb('shell', 'input', 'text', '9876')
+        dismiss_keyboard()
+        tap('Connect')
+        find('Choose an alarm panel under Home Assistant.', substring=True)
+        tap_scrolling('Choose alarm panel')
+        x, y = position(find('Test Direct Alarm', substring=True))
+        adb('shell', 'input', 'tap', str(x), str(y))
+        tap_scrolling('Allow arm and disarm from this keypad')
+        tap_scrolling('Choose sensors to display')
+        x, y = position(find('Test Front Door', substring=True))
+        adb('shell', 'input', 'tap', str(x), str(y))
+        tap('Save')
+        tap('Done')
+        find('RoomGuard · Home Assistant')
+        tap('Zones')
+        find('Test Front Door')
+        find('Open')
+        tap('Close')
+        keys(('1 Off', '2 Away', '3 Stay', '4 Max', '2 Away'))
+        wait_for(lambda: commands == ['alarm_arm_away'], 12)
+        find('Armed away', substring=True)
+        keys(('1 Off', '2 Away', '3 Stay', '4 Max', '1 Off'))
+        wait_for(lambda: commands == ['alarm_arm_away', 'alarm_disarm'], 12)
+        assert not errors, errors
+        print('Android connected straight to Home Assistant, displayed a sensor, and armed and disarmed the chosen alarm.', flush=True)
 
 
 host = desktop()
@@ -418,6 +443,30 @@ try:
     find('Ready to arm',substring=True)
     print('Android reconnected with the same approved credential after the desktop host restarted.',flush=True)
     (results/'connected.png').write_bytes(adb('exec-out','screencap','-p'))
+    with home_assistant_fixture(drop_armed_event=True) as (port, token, commands, errors, arm_finish, ready):
+        host.terminate()
+        host.wait(timeout=15)
+        path = profile / 'config.json'
+        config = json.loads(path.read_text())
+        config['home_assistant'] = {
+            'enabled': True, 'url': f'http://127.0.0.1:{port}', 'token': token,
+            'follow_panel': 'alarm_control_panel.test_alarm',
+            'panel_sync': 'TwoWay', 'publish_status': False,
+        }
+        path.write_text(json.dumps(config))
+        host = desktop()
+        assert ready.wait(20), 'Desktop did not request the Home Assistant baseline'
+        find('RoomGuard · Connected')
+        find('Ready to arm', substring=True)
+        keys(('1 Off', '2 Away', '3 Stay', '4 Max', '3 Stay', '3 Stay'))
+        wait_for(lambda: arm_finish, 6)
+        wait_for(lambda: any(node.get('text', '').casefold().startswith('armed night') for node in elements()), 9)
+        assert time.monotonic() - arm_finish[0] < 5, 'Keypad waited for the regular HA refresh after arming'
+        keys(off)
+        wait_for(lambda: commands == ['alarm_arm_night', 'alarm_disarm'], 6)
+        find('Ready to arm', substring=True)
+        assert not errors, errors
+        print('Paired Android sent one NIGHT-STAY command and disarmed a two-way Home Assistant panel after recovering a missed armed event.', flush=True)
     check_home_assistant()
     (results/'home-assistant.png').write_bytes(adb('exec-out','screencap','-p'))
 except BaseException:

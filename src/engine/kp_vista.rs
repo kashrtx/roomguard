@@ -2469,12 +2469,12 @@ impl Panel {
             {
                 let head = if self.ha_arming_next_stay { "ARMED ***STAY***" } else { "ARMED ***AWAY***" };
                 let iv = self.ee.entry_or(Model::Vista20p, "197", 0, 0).min(5) as u64;
-                if iv > 0 {
-                    if let Some(((st, _), dur)) = self.ha_arming_started.zip(self.ha_arming_expected) {
-                        let rem = (st + dur).saturating_duration_since(now);
-                        if rem.is_zero() {
-                            return plain(head, "Finishing arming");
-                        }
+                if let Some(end) = self.display_exit_deadline() {
+                    let rem = end.saturating_duration_since(now);
+                    if rem.is_zero() {
+                        return plain(head, "Finishing arming");
+                    }
+                    if iv > 0 {
                         let left = rem.as_nanos().div_ceil(1_000_000_000) as u64;
                         let shown = if iv == 1 { left } else { ((left + iv - 1) / iv) * iv };
                         return plain(head, &format!("May Exit Now {:02}", shown.min(99)));
@@ -2506,7 +2506,7 @@ impl Panel {
             // *197 Exit Time Display Interval: 0 = "You may exit now",
             // 1..=5 = countdown seconds updated in multiples of that interval!
             let iv = self.ee.entry_or(Model::Vista20p, "197", 0, 0).min(5) as u64;
-            let l2 = if iv > 0 && left == 0 {
+            let l2 = if left == 0 {
                 "Finishing arming".to_string()
             } else if iv > 0 {
                 let shown = if iv == 1 { left } else { ((left + iv - 1) / iv) * iv };
@@ -2805,13 +2805,17 @@ impl Panel {
         self.vista_unbypass_night_zones();
         self.log(EvKind::Arm, "Armed NIGHT-STAY");
         if self.panel_link == crate::home_assistant::PanelLink::TwoWay {
+            let pending_code = match self.ha_pending_stay.take() {
+                Some((_, HaPanelCmd::Arm { code, .. })) => code,
+                _ => None,
+            };
             self.ha_outbound_until = Some(now + Duration::from_millis(3500));
             self.ha_expect = Some(HaExpect::Night);
             self.out.push(Out::HaPanelCmd(HaPanelCmd::Arm {
                 mode: ArmMode::Stay,
                 night: true,
                 no_entry: false,
-                code: self.last_entered_code.take(),
+                code: self.last_entered_code.take().or(pending_code),
             }));
         }
         self.out.push(Out::Save);

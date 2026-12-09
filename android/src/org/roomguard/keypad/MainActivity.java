@@ -550,7 +550,9 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             if (remaining > 0) {
                 detail += " · " + (remaining + 999) / 1000 + " s";
             } else if (phase.equals("Exit")) {
-                detail = paired ? "Waiting for the host to confirm arming…" : "Finishing arming…";
+                String hostDetail = display.optString("detail");
+                detail = hostDetail.startsWith("Waiting for Home Assistant")
+                    ? hostDetail : "Finishing arming…";
             } else if (paired) {
                 detail = "Entry delay · Waiting for host…";
             }

@@ -59,9 +59,10 @@ final class LanClient {
     }
     private static final class Key {
         final int key;
-        final long epoch, at;
-        Key(int key, long epoch) {
-            this.key = key; this.epoch = epoch; this.at = SystemClock.elapsedRealtime();
+        final long epoch, revision, at;
+        Key(int key, JSONObject panel) {
+            this.key = key; this.epoch = panel.optLong("epoch"); this.revision = panel.optLong("revision");
+            this.at = SystemClock.elapsedRealtime();
         }
     }
 
@@ -80,6 +81,7 @@ final class LanClient {
     private final Listener listener;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ArrayBlockingQueue<Key> keys = new ArrayBlockingQueue<>(24);
+    private final Object pollWake = new Object();
     private final AtomicInteger generation = new AtomicInteger();
     private volatile Socket socket;
     private volatile State state;
@@ -96,8 +98,9 @@ final class LanClient {
     boolean paired() { return preferences.contains("pairing"); }
     boolean key(int value) {
         State current = state;
-        return current != null && current.fresh() && paired()
-            && keys.offer(new Key(value, current.panel.optLong("epoch")));
+        if (current == null || !current.fresh() || !paired() || !keys.offer(new Key(value, current.panel))) return false;
+        synchronized (pollWake) { pollWake.notifyAll(); }
+        return true;
     }
     void start() {
         if (!paired()) return;
@@ -256,11 +259,19 @@ final class LanClient {
                 while (live(id)) {
                     long before = SystemClock.elapsedRealtime();
                     JSONArray pending = new JSONArray();
+                    long inputEpoch = epoch, inputRevision = revision;
                     Key key;
-                    while (pending.length() < 10 && (key = keys.poll()) != null)
-                        if (key.epoch == epoch && before - key.at < 650) pending.put(key.key);
-                    JSONObject reply = wire.call(new JSONObject().put("type", "poll").put("revision", revision)
-                        .put("epoch", epoch).put("keys", pending).put("camera", JSONObject.NULL));
+                    while (pending.length() < 10 && (key = keys.peek()) != null) {
+                        if (pending.length() != 0 && key.epoch != inputEpoch) break;
+                        if (keys.poll() != key || before - key.at >= 650) continue;
+                        if (pending.length() == 0) {
+                            inputEpoch = key.epoch;
+                            inputRevision = key.revision;
+                        }
+                        pending.put(key.key);
+                    }
+                    JSONObject reply = wire.call(new JSONObject().put("type", "poll").put("revision", inputRevision)
+                        .put("epoch", inputEpoch).put("keys", pending).put("camera", JSONObject.NULL));
                     if (!live(id)) return;
                     if (reply.optString("type").equals("error")) {
                         status(reply.optString("message", "Keypad connection ended."));
@@ -280,7 +291,14 @@ final class LanClient {
                         if (next != null) ui.post(listener::changed);
                     }
                     long interval = left > 0 && left <= 1000 ? FINAL_COUNTDOWN_POLL : POLL_INTERVAL;
-                    Thread.sleep(interval);
+                    synchronized (pollWake) {
+                        while (live(id)) {
+                            long until = now + (keys.isEmpty() ? interval : 30);
+                            long wait = until - SystemClock.elapsedRealtime();
+                            if (wait <= 0) break;
+                            pollWake.wait(wait);
+                        }
+                    }
                 }
             } catch (Exception e) {
                 if (!live(id)) return;

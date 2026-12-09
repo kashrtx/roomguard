@@ -375,6 +375,7 @@ pub struct Panel {
     pub physical_state: Option<AlarmState>,
     pub physical_unavailable_since: Option<Instant>,
     pub ha_outbound_until: Option<Instant>,
+    pub(crate) ha_pending_stay: Option<(Instant, HaPanelCmd)>,
     pub ha_expect: Option<HaExpect>,
     pub ha_synced_bypasses: Vec<bool>,
     pub ha_bypass_outbound_until: Option<Instant>,
@@ -538,6 +539,7 @@ impl Panel {
             physical_state: None,
             physical_unavailable_since: following_panel.then_some(now),
             ha_outbound_until: None,
+            ha_pending_stay: None,
             ha_expect: None,
             ha_synced_bypasses: vec![false; model.zone_count()],
             ha_bypass_outbound_until: None,
@@ -1176,6 +1178,7 @@ impl Panel {
             self.physical_state = None;
             self.physical_unavailable_since = (link != PanelLink::Independent).then_some(now);
             self.ha_outbound_until = None;
+            self.ha_pending_stay = None;
             self.ha_expect = None;
             self.ha_bypass_outbound_until = None;
             self.ha_physical_fire = false;
@@ -1424,9 +1427,7 @@ impl Panel {
                 self.ha_arming_next_stay = is_stay;
                 let expected = delay_secs
                     .filter(|&d| d > 0)
-                    .or(if is_stay { self.ha_learned_exit_stay } else { self.ha_learned_exit_away })
-                    .or(self.ha_learned_exit_away)
-                    .or(self.ha_learned_exit_stay);
+                    .or(if is_stay { self.ha_learned_exit_stay } else { self.ha_learned_exit_away });
                 if live && previous != Some(Arming) {
                     self.ha_arming_started = Some((now, is_stay));
                 } else if !live {
@@ -1704,10 +1705,17 @@ impl Panel {
         self.exit.map(|exit| exit.started + exit.dur)
     }
 
+    pub(crate) fn display_exit_deadline(&self) -> Option<Instant> {
+        self.exit_deadline().or_else(|| {
+            self.ha_arming_started.zip(self.ha_arming_expected).map(|((start, _), dur)| start + dur)
+        })
+    }
+
     pub fn exit_waits_for_physical_panel(&self) -> bool {
         self.panel_link == PanelLink::TwoWay
-            && self.physical_state == Some(AlarmState::Arming)
             && self.physical_unavailable_since.is_none()
+            && (self.physical_state == Some(AlarmState::Arming)
+                || matches!(self.ha_expect, Some(HaExpect::ArmingOrArmed | HaExpect::Night | HaExpect::Away)))
     }
 
     pub fn physical_phase(&self) -> Option<(StatusKind, &'static str)> {
@@ -1788,9 +1796,9 @@ impl Panel {
         if self.panel_link == PanelLink::TwoWay && how != ArmHow::Auto {
             let is_stay = matches!(how, ArmHow::StayKey | ArmHow::NoEntry);
             let synced = if is_stay {
-                self.ha_learned_exit_stay.or(self.ha_learned_exit_away)
+                self.ha_learned_exit_stay
             } else {
-                self.ha_learned_exit_away.or(self.ha_learned_exit_stay)
+                self.ha_learned_exit_away
             };
             if let Some(s) = synced {
                 secs = s.max(1);
@@ -1867,17 +1875,24 @@ impl Panel {
             let no_entry = matches!(how, ArmHow::NoEntry | ArmHow::MaxKey);
             self.ha_outbound_until = Some(now + Duration::from_millis(3500));
             self.ha_expect = Some(HaExpect::ArmingOrArmed);
-            self.out.push(Out::HaPanelCmd(HaPanelCmd::Arm {
+            let command = HaPanelCmd::Arm {
                 mode,
                 night: false,
                 no_entry,
                 code: self.last_entered_code.take(),
-            }));
+            };
+            if self.model == Model::Vista20p && how == ArmHow::StayKey {
+                // Allow the second STAY tap to select NIGHT before sending an
+                // arm service. Some HA panels will reject a change mid-arming.
+                self.ha_pending_stay = Some((now + Duration::from_millis(450), command));
+            } else {
+                self.out.push(Out::HaPanelCmd(command));
+            }
         }
         self.out.push(Out::Armed(true));
         self.out.push(Out::Save);
         self.dirty = true;
-        if secs == 0 {
+        if secs == 0 && !self.exit_waits_for_physical_panel() {
             self.finish_exit(now);
         }
         true
@@ -2014,6 +2029,7 @@ impl Panel {
     fn disarm_internal(&mut self, user: Option<u8>, now: Instant) {
         let was_on = self.is_on();
         let local_disarm = user.is_some();
+        self.ha_pending_stay = None;
         let had_alarm = self.alarms.iter().any(|a| {
             a.kind != AlarmKind::Duress && (local_disarm || !a.survives_remote_disarm())
         }) || (local_disarm && self.zones.iter().any(|z| z.alarm));
@@ -2611,6 +2627,11 @@ impl Panel {
         match action {
             super::NetworkAction::Code(code, Some(command)) if self.model == Model::Vista20p => {
                 self.vista_network_command(&code, command, now);
+            }
+            super::NetworkAction::VistaNightStay
+                if self.model == Model::Vista20p && matches!(self.vista_mode, VistaKp::NightWait { .. }) =>
+            {
+                self.press_vista(Key::Digit(3), now);
             }
             super::NetworkAction::Code(code, None) if self.model != Model::Vista20p && matches!(self.kp, KpMode::Normal) => {
                 self.normal_code(&code, now);
@@ -4061,6 +4082,11 @@ impl Panel {
     // ----- the clock tick -----
 
     pub fn tick(&mut self, now: Instant, wall_ms: i64) {
+        if self.ha_pending_stay.as_ref().is_some_and(|(at, _)| now >= *at) {
+            if let Some((_, command)) = self.ha_pending_stay.take() {
+                self.out.push(Out::HaPanelCmd(command));
+            }
+        }
         self.vista_wall_ms = wall_ms;
         self.tick_vista(now, wall_ms);
         if self.armed.map_or(false, |a| a.reactivate_at.map_or(false, |t| now >= t)) {
@@ -4733,7 +4759,7 @@ impl Panel {
                     let rem = (st + dur).saturating_duration_since(now);
                     let left = (rem.as_millis().saturating_add(999) / 1000) as u64;
                     let detail = if left == 0 {
-                        "Waiting for linked panel to finish arming".to_string()
+                        "Waiting for Home Assistant to confirm arming".to_string()
                     } else {
                         format!("{}:{:02} to leave (synced)", left / 60, left % 60)
                     };
@@ -4771,7 +4797,7 @@ impl Panel {
             let remaining = deadline.saturating_duration_since(now);
             let detail = if remaining.is_zero() {
                 if self.exit_waits_for_physical_panel() {
-                    "Waiting for linked panel to finish arming".to_string()
+                    "Waiting for Home Assistant to confirm arming".to_string()
                 } else {
                     "Finishing arming…".to_string()
                 }

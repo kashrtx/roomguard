@@ -101,7 +101,7 @@ pub enum EngineMsg {
     TestHaOutput { entity_id: String, on: bool, auto_off_secs: Option<u64> },
     SilenceHaSiren,
     ResetLearnedHaTimers,
-    LanInput { device: String, generation: u64, epoch: u64, revision: u64, keys: Vec<u8>, sensor_changed: bool },
+    LanInput { device: String, generation: u64, epoch: u64, revision: u64, keys: Vec<u8>, sensor_changed: bool, applied: Option<Sender<()>> },
     Shutdown,
 }
 
@@ -397,6 +397,7 @@ struct Engine {
     lan_epoch: u64,
     lan_marker: Option<(Model, KeypadInputPhase, bool)>,
     lan_memory_revision: Option<u64>,
+    lan_arm_continuation: Option<(String, u64, u64, Instant)>,
     lan_inputs: std::collections::HashMap<String, KeypadDigits>,
     lan_cameras: Vec<lan::CameraZone>,
     lan_camera_at: Option<Instant>,
@@ -471,6 +472,7 @@ struct Engine {
     ha_output_tests: std::collections::BTreeMap<String, Instant>,
     /// If the saved `HA panel PIN` fails with `invalid_code`, retry once with the code just typed on the keypad.
     ha_retry_cmd: Option<(panel::HaPanelCmd, String, Instant)>,
+    ha_transition_refresh: Option<Instant>,
 }
 
 impl Engine {
@@ -487,6 +489,7 @@ impl Engine {
             lan_epoch: 0,
             lan_marker: None,
             lan_memory_revision: None,
+            lan_arm_continuation: None,
             lan_inputs: Default::default(),
             lan_cameras: Vec::new(),
             lan_camera_at: None,
@@ -559,6 +562,7 @@ impl Engine {
             ha_bell_cmd_target: None,
             ha_output_tests: Default::default(),
             ha_retry_cmd: None,
+            ha_transition_refresh: None,
         };
         e.saved_events = e.panel.events_seq;
         e.push_settings();
@@ -722,23 +726,35 @@ impl Engine {
                 && matches!(self.lan_marker, Some((Model::Vista20p, KeypadInputPhase::Panel(
                     StatusKind::Alarm | StatusKind::Armed | StatusKind::Entry | StatusKind::Exit | StatusKind::Ready
                 ), false)));
-            if !awaiting_second_off {
+            let finished_exit = phase == KeypadInputPhase::Panel(StatusKind::Armed)
+                && !marker.2
+                && self.lan_marker == Some((marker.0, KeypadInputPhase::Panel(StatusKind::Exit), false));
+            if !awaiting_second_off && !finished_exit {
                 self.lan_epoch = self.lan_epoch.wrapping_add(1);
+                self.lan_arm_continuation = None;
             }
             self.lan_marker = Some(marker);
             self.lan_memory_revision = None;
-            self.lan_inputs.clear();
+            if !finished_exit {
+                self.lan_inputs.clear();
+            }
         }
     }
 
     fn network_input(&mut self, id: String, generation: u64, epoch: u64, revision: u64, keys: Vec<u8>, now: Instant) {
         self.refresh_lan_epoch(now);
-        if epoch != self.lan_epoch || self.panel.following_panel || self.panel.is_programming() {
+        let continues_arming = self.lan_arm_continuation.as_ref().is_some_and(|(station, session, from, until)| {
+            *station == id && *session == generation && *from == epoch && now <= *until
+        });
+        if (epoch != self.lan_epoch && !continues_arming) || self.panel.following_panel || self.panel.is_programming() {
             return;
         }
         let model = self.panel.model;
         let digits = self.panel.code_len();
         for key in keys {
+            let current_epoch = self.lan_epoch;
+            let was_ready = matches!(self.lan_marker, Some((_, KeypadInputPhase::Panel(StatusKind::Ready) | KeypadInputPhase::VistaAlarmMemory, false)));
+            let mut starts_vista_stay = false;
             // Emergency shortcuts only come from approved keypads. The client
             // waits for a deliberate release before emitting one.
             if let Some(emergency) = match key { 12 => Some(Key::Fire), 13 => Some(Key::Aux), 14 => Some(Key::Panic), _ => None } {
@@ -754,11 +770,23 @@ impl Engine {
                 if awaiting_off && !saw_disarm && !matches!(&action, NetworkAction::Code(_, Some(1)) | NetworkAction::Status | NetworkAction::VoiceStatus) {
                     continue;
                 }
+                starts_vista_stay = matches!(&action, NetworkAction::Code(_, Some(3))) && model == Model::Vista20p;
                 self.panel.network_action(action, now);
             }
             self.refresh_lan_epoch(now);
-            if self.lan_epoch != epoch {
-                break;
+            if self.lan_epoch != current_epoch {
+                let starts_arming = was_ready && matches!(self.lan_marker, Some((_, KeypadInputPhase::Panel(StatusKind::Exit | StatusKind::Armed), false)));
+                if !starts_arming {
+                    break;
+                }
+                // Only the keypad that initiated this arming may keep sending
+                // keys from the pre-arm display until its next poll sees Exit.
+                self.lan_arm_continuation = Some((id.clone(), generation, current_epoch, now + Duration::from_millis(1500)));
+                if starts_vista_stay && matches!(self.panel.vista_mode, kp_vista::VistaKp::NightWait { .. }) {
+                    self.lan_inputs.insert(id.clone(), KeypadDigits {
+                        generation, at: Some(now), vista_stay: true, ..KeypadDigits::default()
+                    });
+                }
             }
         }
         self.last_publish = None;
@@ -775,14 +803,18 @@ impl Engine {
     fn handle(&mut self, msg: EngineMsg) -> bool {
         let now = Instant::now();
         match msg {
-            EngineMsg::LanInput { device, generation, epoch, revision, keys, sensor_changed } => {
+            EngineMsg::LanInput { device, generation, epoch, revision, keys, sensor_changed, applied } => {
                 if self.lan.authorized(&device, generation) {
                     if sensor_changed {
                         self.refresh_lan_cameras(now);
                     }
                     if !keys.is_empty() {
                         self.network_input(device, generation, epoch, revision, keys, now);
+                        self.tick();
                     }
+                }
+                if let Some(applied) = applied {
+                    let _ = applied.send(());
                 }
             }
             EngineMsg::KeyboardEmergency { model, key, held_for } => {
@@ -1647,7 +1679,12 @@ impl Engine {
         let next_state = panel_ent.and_then(ha::Entity::alarm_next_state);
         let delay_secs = panel_ent.and_then(ha::Entity::alarm_delay_secs);
         let elapsed_secs = panel_ent.and_then(ha::Entity::elapsed_since_last_changed_secs);
+        let previous = self.panel.physical_state;
         self.panel.sync_physical_panel_meta(state, next_state, delay_secs, elapsed_secs, live, now);
+        if self.panel.physical_state != previous {
+            self.last_publish = None;
+            self.ha_transition_refresh = None;
+        }
         if self.panel.ha_timers_dirty {
             self.panel.ha_timers_dirty = false;
             self.cfg.home_assistant.learned_exit_away = self.panel.ha_learned_exit_away;
@@ -2532,6 +2569,23 @@ impl Engine {
 
     fn tick_at(&mut self, now: Instant, wall: i64) {
         let exiting = self.panel.exit.is_some();
+        let transition = self.home.online && self.panel.physical_unavailable_since.is_none()
+            && matches!(self.panel.physical_state, Some(ha::AlarmState::Arming | ha::AlarmState::Pending));
+        if transition {
+            let deadline = if self.panel.physical_state == Some(ha::AlarmState::Arming) {
+                self.panel.display_exit_deadline()
+            } else {
+                self.panel.entry.as_ref().map(|e| e.started + e.dur)
+                    .or_else(|| self.panel.ha_pending_started.zip(self.panel.ha_pending_expected).map(|(start, dur)| start + dur))
+            };
+            let near_end = deadline.map_or(true, |end| end.saturating_duration_since(now) <= Duration::from_millis(750));
+            if near_end && self.ha_transition_refresh.map_or(true, |at| now >= at) {
+                self.hub.refresh_states(self.hub_epoch);
+                self.ha_transition_refresh = Some(now + if deadline.is_some() { Duration::from_millis(800) } else { Duration::from_secs(2) });
+            }
+        } else {
+            self.ha_transition_refresh = None;
+        }
         let pulses = self.home_pulses.len();
         self.home_pulses.retain(|_, until| now < *until);
         if self.home_pulses.len() != pulses {
@@ -2850,9 +2904,7 @@ impl Engine {
         };
         if self.lan.mode == LanMode::Host {
             let deadline = match status {
-                StatusKind::Exit => p.exit_deadline().or_else(|| {
-                    p.ha_arming_started.zip(p.ha_arming_expected).map(|((start, _), duration)| start + duration)
-                }),
+                StatusKind::Exit => p.display_exit_deadline(),
                 StatusKind::Entry => p.entry.as_ref().map(|entry| entry.started + entry.dur),
                 _ => None,
             };
@@ -2889,6 +2941,7 @@ struct KeypadDigits {
     at: Option<Instant>,
     digits: String,
     prefix: KeypadPrefix,
+    vista_stay: bool,
 }
 
 impl KeypadDigits {
@@ -2898,6 +2951,9 @@ impl KeypadDigits {
         }
         self.at = Some(now);
         let vista = model == Model::Vista20p;
+        if std::mem::take(&mut self.vista_stay) && key == 3 && vista {
+            return Some(NetworkAction::VistaNightStay);
+        }
         match key {
             0..=9 if matches!(self.prefix, KeypadPrefix::DscStar) => {
                 self.prefix = KeypadPrefix::None;
@@ -3176,8 +3232,82 @@ mod network_tests {
         engine.tick_at(end, 0);
         let view = engine.view.lock().unwrap();
         assert_eq!(view.status, StatusKind::Exit);
-        assert_eq!(view.status_detail, "Waiting for linked panel to finish arming");
+        assert_eq!(view.status_detail, "Waiting for Home Assistant to confirm arming");
         assert!(engine.panel.armed.is_none());
+    }
+
+    #[test]
+    fn linked_arming_requests_confirmation_and_publishes_the_answer_immediately() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        engine.cfg.keep_awake = false;
+        let id = "alarm_control_panel.hall";
+        engine.cfg.home_assistant.enabled = true;
+        engine.cfg.home_assistant.follow_panel = Some(id.into());
+        let entity = |state: &str| serde_json::from_value(serde_json::json!({
+            "entity_id": id, "state": state, "attributes": {"delay": 5, "next_state": "armed_away"}
+        })).unwrap();
+        engine.home_update(ha::Update::Snapshot([(id.into(), entity("disarmed"))].into()), now);
+        engine.panel.ha_learned_exit_away = Some(5);
+        assert!(engine.panel.arm(panel::ArmHow::AwayKey, 2, now));
+        engine.home_update(ha::Update::State { id: id.into(), entity: Some(entity("arming")) }, now);
+        let end = engine.panel.exit_deadline().unwrap();
+        engine.tick_at(end - Duration::from_millis(800), 0);
+        assert!(engine.ha_transition_refresh.is_none());
+        engine.tick_at(end - Duration::from_millis(1), 0);
+        assert!(engine.ha_transition_refresh.is_some());
+        assert_eq!(engine.view.lock().unwrap().status, StatusKind::Exit);
+        engine.home_update(ha::Update::Refresh([(id.into(), entity("armed_away"))].into()), end);
+        engine.tick_at(end, 0);
+        assert_eq!(engine.view.lock().unwrap().status, StatusKind::Armed);
+        assert!(engine.ha_transition_refresh.is_none());
+    }
+
+    #[test]
+    fn vista_night_stay_uses_one_command_even_when_taps_span_polls() {
+        let now = Instant::now();
+        for split in [true, false] {
+            let mut engine = network_engine(Model::Vista20p, now);
+            engine.panel.set_panel_link(ha::PanelLink::TwoWay, now);
+            engine.panel.sync_physical_panel(Some(ha::AlarmState::Disarmed), false, now);
+            engine.publish(now, 0);
+            let epoch = engine.lan_epoch;
+            if split {
+                remote(&mut engine, "tablet", epoch, &[1, 2, 3, 4, 3], now);
+                let stay_epoch = engine.lan_epoch;
+                remote(&mut engine, "other keypad", stay_epoch, &[3], now);
+                assert!(!engine.panel.vista_night);
+                remote(&mut engine, "tablet", epoch, &[3], now + Duration::from_millis(120));
+            } else {
+                remote(&mut engine, "tablet", epoch, &[1, 2, 3, 4, 3, 3], now);
+            }
+            assert!(engine.panel.vista_night);
+            assert!(engine.panel.ha_pending_stay.is_none());
+            let mut calls = engine.panel.out.iter().filter_map(|event| {
+                if let Out::HaPanelCmd(command) = event { Some(command) } else { None }
+            });
+            assert!(matches!(calls.next(), Some(panel::HaPanelCmd::Arm { night: true, code: Some(code), .. }) if code == "1234"));
+            assert!(calls.next().is_none(), "a double STAY must not send a conflicting first command");
+        }
+    }
+
+    #[test]
+    fn disarm_code_can_span_the_exit_to_armed_transition() {
+        let now = Instant::now();
+        for model in [Model::Pc1550, Model::Pc1832, Model::Vista20p] {
+            let mut engine = network_engine(model, now);
+            assert!(engine.panel.arm(panel::ArmHow::AwayKey, 2, now));
+            let end = engine.panel.exit_deadline().unwrap();
+            let before = end - Duration::from_millis(100);
+            engine.publish(before, 0);
+            let exiting_epoch = engine.lan_epoch;
+            remote(&mut engine, "tablet", exiting_epoch, &[1, 2], before);
+            engine.panel.tick(end, 0);
+            engine.publish(end, 0);
+            let remaining: &[u8] = if model == Model::Vista20p { &[3, 4, 1] } else { &[3, 4] };
+            remote(&mut engine, "tablet", exiting_epoch, remaining, end);
+            assert!(!engine.panel.is_on());
+        }
     }
 
     #[test]

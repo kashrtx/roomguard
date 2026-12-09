@@ -120,7 +120,11 @@ impl Snapshot {
         } else if let Some(left) = left.filter(|_| matches!(self.status, StatusKind::Exit | StatusKind::Entry)) {
             if left.is_zero() {
                 if self.status == StatusKind::Exit {
-                    "Waiting for the host to confirm arming".into()
+                    if self.detail.starts_with("Waiting for Home Assistant") {
+                        self.detail.clone()
+                    } else {
+                        "Finishing arming…".into()
+                    }
                 } else {
                     "Waiting for the host to update".into()
                 }
@@ -779,7 +783,7 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
             return Err(invalid("Keypad updates arrived too quickly"));
         }
         last_poll = Some(now);
-        let (panel, remaining_ms, sensor_changed) = {
+        let sensor_changed = {
             let mut s = handle.state();
             let Some(seen) = s.seen.get_mut(&device).filter(|it| it.generation == generation) else {
                 drop(s);
@@ -790,14 +794,26 @@ fn serve(tcp: TcpStream, ip: Ipv4Addr, tls: Arc<ServerConfig>, handle: &Handle, 
             let sensor_changed = seen.camera != camera;
             seen.at = now;
             seen.camera = camera;
-            (s.snapshot.as_ref().filter(|pane| pane.revision != revision).cloned(),
-             s.deadline.map(|at| at.saturating_duration_since(now).as_nanos().div_ceil(1_000_000) as u64),
-             sensor_changed)
+            sensor_changed
         };
         keys.retain(|&key| key <= 21);
         if sensor_changed || !keys.is_empty() {
-            let _ = engine.send(EngineMsg::LanInput { device: device.clone(), generation, epoch, revision, keys, sensor_changed });
+            let (applied, wait) = if keys.is_empty() {
+                (None, None)
+            } else {
+                let (tx, rx) = mpsc::channel();
+                (Some(tx), Some(rx))
+            };
+            let _ = engine.send(EngineMsg::LanInput { device: device.clone(), generation, epoch, revision, keys, sensor_changed, applied });
+            if let Some(wait) = wait {
+                let _ = wait.recv_timeout(Duration::from_millis(45));
+            }
         }
+        let (panel, remaining_ms) = {
+            let s = handle.state();
+            (s.snapshot.as_ref().filter(|pane| pane.revision != revision).cloned(),
+             s.deadline.map(|at| at.saturating_duration_since(Instant::now()).as_nanos().div_ceil(1_000_000) as u64))
+        };
         send(wire.get_mut(), &Reply::State { panel: panel.as_deref(), remaining_ms })?;
     }
     Ok(())
@@ -1200,7 +1216,7 @@ mod tests {
         assert_eq!(snapshot.view(true, Some(Duration::from_nanos(1))).status_detail, "1 s remaining");
         let awaiting_host = snapshot.view(true, Some(Duration::ZERO));
         assert_eq!(awaiting_host.status, StatusKind::Exit);
-        assert_eq!(awaiting_host.status_detail, "Waiting for the host to confirm arming");
+        assert_eq!(awaiting_host.status_detail, "Finishing arming…");
         assert_eq!(snapshot.view(false, Some(Duration::ZERO)).status_title, "Host disconnected");
 
         snapshot.status = StatusKind::Armed;
