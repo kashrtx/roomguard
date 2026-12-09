@@ -89,24 +89,24 @@ def rapid(labels, ui):
     adb("shell", "; ".join(commands))
 
 
-def wait_for_screen_text(label):
+def wait_for_exit_countdown():
     # The animated countdown changes faster than UI Automator's idle window.
     end = time.monotonic() + 18
     while time.monotonic() < end:
         shot = adb("exec-out", "screencap", "-p")
         header = subprocess.check_output(
-            ["convert", "png:-", "-gravity", "north", "-crop", "100%x24%+0+0", "+repage",
-             "-resize", "200%", "png:-"], input=shot
+            ["convert", "png:-", "-gravity", "northwest", "-crop", "35%x13%+0+0", "+repage",
+             "-colorspace", "Gray", "-threshold", "45%", "-negate", "-resize", "150%", "png:-"], input=shot
         )
         text = subprocess.check_output(
-            ["tesseract", "stdin", "stdout", "--psm", "11"], input=header, stderr=subprocess.DEVNULL
+            ["tesseract", "stdin", "stdout", "--psm", "6"], input=header, stderr=subprocess.DEVNULL
         ).decode()
-        if label.casefold() in " ".join(text.casefold().split()):
+        if re.search(r"^\s*Exit\b[^\n0-9]*[1-9][0-9]*\s*s\b", text, re.IGNORECASE | re.MULTILINE):
             return
     Path("roomguard-android-arm-failure.png").write_bytes(shot)
     print("Screen header:", text.strip(), flush=True)
     print(adb("logcat", "-d", "-t", "1200", "-s", "AndroidRuntime:E", "ActivityManager:I", "libc:F").decode(errors="replace"), flush=True)
-    raise AssertionError("Missing on-screen text: " + label)
+    raise AssertionError("The Android screen did not show an active exit countdown")
 
 
 def check_screenshot(name):
@@ -164,7 +164,7 @@ check_screenshot("roomguard-android-pairing")
 press("Close")
 keypad = elements()
 rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "2 Away"), keypad)
-wait_for_screen_text("Exit delay")
+wait_for_exit_countdown()
 rapid(("1 Off", "2 Away", "3 Stay", "4 Max", "1 Off"), keypad)
 find("Ready to arm", exact=False)
 print("Landscape, all three desktop-art keypads, cover masking, the zone drawer, short-code dialog, and native code entry passed.")
