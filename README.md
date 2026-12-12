@@ -1,12 +1,18 @@
 # RoomGuard
 
-RoomGuard uses your webcam to monitor room entry and motion, with software emulations of three classic alarm panels and keypads.
+**Turn an old Android tablet into a classic alarm keypad.** Pair it with a computer on your Wi-Fi, monitor a doorway with a webcam or Home Assistant sensors, and get motion alerts on your phone.
 
-- **RmG Classic (`PC1550` / `PC1500RK`)**: classic 6-zone LED keypad with side-hinged cover.
-- **GuardSeries (`PC1832` / `PK5500`)**: 32-zone panel with a full-message 2×16 LCD keypad with bottom-hinged cover and 5 quick-function keys.
-- **VistaGuard 20P (`VISTA-20P` / `VG6160V`)**: 48-zone panel with an alpha-display **voice** keypad with 1-inch dynamic speaker, spoken status and zone announcements, `[Code] + [Action]` commands, and exposed A-D quick keys.
+**[Download RoomGuard](https://github.com/kashrtx/roomguard/releases/latest)** · Windows, macOS, Linux and Android
 
-The keypads follow the manuals for supported commands, displays, tones, and programming. The programming reference describes the available controls and current hardware differences.
+| RmG Classic | GuardSeries | VistaGuard 20P |
+| :---: | :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="android/keypad-art/wall-night.Pc1550.open.png"><img src="android/keypad-art/wall-day.Pc1550.open.png" alt="Classic LED keypad with round keys and six zone lights" width="300"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="android/keypad-art/wall-night.Pc1832.open.png"><img src="android/keypad-art/wall-day.Pc1832.open.png" alt="LCD keypad with five quick-function keys" width="300"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="android/keypad-art/wall-night.Vista20p.open.png"><img src="android/keypad-art/wall-day.Vista20p.open.png" alt="Voice keypad with speaker grille and dual legends" width="300"></picture> |
+| 6 zones · LED | 32 zones · LCD | 48 zones · Voice |
+| PC1550 / PC1500RK | PC1832 / PK5500 | VISTA-20P / VG6160V |
+
+**Try it without hardware.** Choose the **Demo camera** on desktop or **Practice** on Android to explore the keys, tones and live displays.
+
+[Set up a wall tablet](docs/NETWORK_KEYPADS.md) · [Connect Home Assistant](docs/HOME_ASSISTANT_WINDOWS.md) · [Explore keypad commands and hardware differences](docs/PROGRAMMING.md)
 
 ---
 
