@@ -215,7 +215,7 @@ impl SetupView {
                 let width = col.available_width();
                 let card = theme::card()
                     .fill(if selected { theme::SELECTED } else { theme::CARD })
-                    .stroke(egui::Stroke::new(1.0, if selected { theme::GREEN } else { theme::LINE }))
+                    .stroke(egui::Stroke::new(1.0_f32, if selected { theme::GREEN } else { theme::LINE }))
                     .show(col, |ui| {
                         ui.set_width(width - 26.0);
                         if let Some(texture) = texture {

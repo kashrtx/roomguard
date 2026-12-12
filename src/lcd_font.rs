@@ -116,11 +116,3 @@ pub fn glyph(c: char) -> [u8; 5] {
         [0x7F, 0x41, 0x41, 0x41, 0x7F]
     }
 }
-
-/// True when the dot at column `x` (0..5) and row `y` (0..8) is lit.
-pub fn dot(c: char, x: usize, y: usize) -> bool {
-    if x >= 5 || y >= 8 {
-        return false;
-    }
-    (glyph(c)[x] >> y) & 1 == 1
-}

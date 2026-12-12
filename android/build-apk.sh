@@ -76,4 +76,5 @@ if [[ -n "${ROOMGUARD_ANDROID_KEYSTORE:-}" ]]; then
 else
     cp "$work/aligned.apk" "$out"
 fi
+python3 "$repo/android/check-keypad-assets.py" "$out"
 "$tools/aapt2" dump badging "$out" | sed -n '1,5p'

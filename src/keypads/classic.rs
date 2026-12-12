@@ -335,22 +335,9 @@ fn draw_round_key(p: &Painter, xf: &Xf, center: Pos2, r: f32, label: &str, held:
     } else {
         (Color32::from_rgb(0xAD, 0xB6, 0xBC), Color32::from_rgb(0x7B, 0x86, 0x8B))
     };
-    paint::grad_circle(
-        p,
-        c,
-        r,
-        dim(top, l),
-        dim(bot, l),
-        Some(Stroke::new(xf.s(0.9), dim(Color32::from_rgb(0x3E, 0x3D, 0x38), l))),
-    );
-    // Curved upper rubber sheen
-    paint::grad_circle(
-        p,
-        c - Vec2::new(0.0, r * 0.24),
-        r * 0.62,
-        alpha(Color32::WHITE, if held { 0.04 * l } else { 0.11 * l }),
-        alpha(Color32::WHITE, 0.0),
-        Some(Stroke::NONE),
+    paint::molded_key(
+        p, Rect::from_center_size(c, Vec2::splat(2.0 * r)), r, dim(top, l), dim(bot, l),
+        Stroke::new(xf.s(0.9), dim(Color32::from_rgb(0x3E, 0x3D, 0x38), l)), held,
     );
 
     let ink_day = Color32::from_rgb(0x16, 0x15, 0x13);
@@ -380,15 +367,10 @@ fn draw_pill_emergency_key(p: &Painter, xf: &Xf, rect: Rect, label: &str, held: 
     } else {
         (Color32::from_rgb(0xAD, 0xB6, 0xBC), Color32::from_rgb(0x7B, 0x86, 0x8B))
     };
-    paint::grad_rrect(
-        p,
-        k,
-        r,
-        dim(top, l),
-        dim(bot, l),
-        Some(Stroke::new(xf.s(0.9), dim(Color32::from_rgb(0x3E, 0x3D, 0x38), l))),
+    paint::molded_key(
+        p, k, r, dim(top, l), dim(bot, l),
+        Stroke::new(xf.s(0.9), dim(Color32::from_rgb(0x3E, 0x3D, 0x38), l)), held,
     );
-    paint::gloss_band(p, k, r, if held { 0.04 * l } else { 0.10 * l });
 
     let ink = mix(dim(Color32::from_rgb(0x16, 0x15, 0x13), l.max(0.55)), Color32::from_rgb(0xFF, 0xBE, 0x58), back * 0.9);
     p.text(k.center(), Align2::CENTER_CENTER, label, theme::semi(xf.s(14.5)), ink);

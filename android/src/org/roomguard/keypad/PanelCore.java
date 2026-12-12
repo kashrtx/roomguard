@@ -9,6 +9,7 @@ final class PanelCore {
     }
     static native long create(int model, String saved, String labels);
     static native void destroy(long panel);
+    static native boolean active(long panel);
     static native String snapshot(long panel);
     static native String save(long panel);
     static native void key(long panel, int key, boolean pressed);

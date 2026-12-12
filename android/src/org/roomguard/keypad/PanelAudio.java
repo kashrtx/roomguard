@@ -39,9 +39,10 @@ final class PanelAudio implements AutoCloseable {
             running = false;
             lock.notifyAll();
         }
+        // render() runs under lock and no new render can start after running
+        // becomes false. Native handles are safe to destroy now, even when the
+        // audio driver is still finishing a write on the worker thread.
         worker.interrupt();
-        try { worker.join(); }
-        catch (InterruptedException error) { Thread.currentThread().interrupt(); }
     }
 
     private void play() {
@@ -68,7 +69,16 @@ final class PanelAudio implements AutoCloseable {
                 }
                 try {
                     if (output == null) output = open();
-                    if (output == null || output.write(samples, 0, count) < 0) {
+                    int written = 0;
+                    while (output != null && written < count) {
+                        int n = output.write(samples, written, count - written);
+                        if (n <= 0) break;
+                        written += n;
+                        synchronized (lock) {
+                            if (!running) return;
+                        }
+                    }
+                    if (written < count) {
                         if (output != null) output.release();
                         output = null;
                         Thread.sleep(250);

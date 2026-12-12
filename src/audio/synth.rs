@@ -1137,6 +1137,12 @@ impl Synth {
         self.click_res.tick(n) * 2.0
     }
 
+    /// Android stops pulling samples between cues. Include gaps before queued tones.
+    #[allow(dead_code)] // Pulled by the Android AudioTrack worker.
+    pub fn keypad_audio_pending(&self) -> bool {
+        self.memo.is_some() || self.voice_player.is_active() || self.seg.is_some() || !self.segs.is_empty()
+    }
+
     fn memo_next(&mut self) -> f32 {
         let Some((clip, position, test)) = self.memo.as_mut() else {
             return 0.0;

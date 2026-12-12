@@ -456,6 +456,8 @@ struct Engine {
     hub_epoch: u64,
     home_pulses: std::collections::BTreeMap<String, Instant>,
     ha_bell_active: bool,
+    // Timed tests and local alarms that still owe a stop on this hub.
+    ha_driven: std::collections::BTreeSet<String>,
     /// When each Home Assistant zone's sensor went missing (supervision).
     home_lost_at: [Option<Instant>; MAX_PANEL_ZONES],
     home_lost_check: Option<Instant>,
@@ -549,6 +551,7 @@ impl Engine {
             hub_epoch: 0,
             home_pulses: Default::default(),
             ha_bell_active: false,
+            ha_driven: Default::default(),
             home_lost_at: [None; MAX_PANEL_ZONES],
             home_lost_check: None,
             ha_status_sent: None,
@@ -957,6 +960,14 @@ impl Engine {
                         .get(&entity_id)
                         .map_or(true, ha::Entity::is_writable_output);
                     if writable {
+                        if on {
+                            if auto_off_secs.is_some() {
+                                self.ha_driven.insert(entity_id.clone());
+                            } else {
+                                // An explicit, untimed ON supersedes a scheduled stop.
+                                self.ha_driven.remove(&entity_id);
+                            }
+                        }
                         self.hub.set_output(self.hub_epoch, entity_id.clone(), on);
                     }
                     self.ha_bell_cmd_until = Some(now + Duration::from_secs(2));
@@ -988,18 +999,7 @@ impl Engine {
                 }
             }
             EngineMsg::SilenceHaSiren => {
-                self.ha_output_tests.clear();
-                self.panel.ha_external_siren = None;
-                self.panel.ha_external_siren_label = None;
-                self.ha_bell_cmd_until = Some(now + Duration::from_secs(2));
-                self.ha_bell_cmd_target = Some(false);
-                if self.home.online {
-                    for entity_id in &self.cfg.home_assistant.siren_outputs {
-                        if self.home.entities.get(entity_id).map_or(true, ha::Entity::is_writable_output) {
-                            self.hub.set_output(self.hub_epoch, entity_id.clone(), false);
-                        }
-                    }
-                }
+                self.stop_ha_outputs(now, true);
                 self.panel.log(EvKind::Info, "External Home Assistant siren silenced");
                 self.panel.dirty = true;
             }
@@ -1436,6 +1436,12 @@ impl Engine {
                 return;
             }
             ha::Update::OutputResult { entity_id, on, result } => {
+                // A delayed acknowledgement must not cancel a newer test or bell.
+                if !on && result.is_ok() && !self.ha_output_tests.contains_key(&entity_id)
+                    && !(self.ha_bell_active && self.cfg.home_assistant.siren_outputs.contains(&entity_id))
+                {
+                    self.ha_driven.remove(&entity_id);
+                }
                 let name = self
                     .home
                     .entities
@@ -1472,6 +1478,7 @@ impl Engine {
                 self.sync_home_baseline(now);
                 // A changed state on reconnect is new to this running session.
                 self.sync_physical_panel(self.panel.physical_state.is_some(), now);
+                self.reconcile_ha_outputs(now);
                 self.sync_ha_sirens(now);
                 self.panel.dirty = true;
                 return;
@@ -1695,6 +1702,48 @@ impl Engine {
             self.home.learned_entry = self.panel.ha_learned_entry;
             self.cfg.save();
         }
+    }
+
+    fn drive_ha_outputs(&mut self, now: Instant, on: bool, ids: std::collections::BTreeSet<String>) {
+        if ids.is_empty() || !self.home.online { return; }
+        self.ha_bell_cmd_until = Some(now + Duration::from_secs(2));
+        self.ha_bell_cmd_target = Some(on);
+        for id in ids {
+            if self.home.entities.get(&id).map_or(true, ha::Entity::is_writable_output) {
+                if on { self.ha_driven.insert(id.clone()); }
+                self.hub.set_output(self.hub_epoch, id, on);
+            }
+        }
+    }
+
+    fn stop_ha_outputs(&mut self, now: Instant, include_external: bool) {
+        self.ha_output_tests.clear();
+        self.panel.ha_external_siren = None;
+        self.panel.ha_external_siren_label = None;
+        let mut ids = self.ha_driven.clone();
+        if include_external {
+            ids.extend(self.cfg.home_assistant.siren_outputs.iter().cloned());
+        }
+        self.drive_ha_outputs(now, false, ids);
+        self.panel.dirty = true;
+    }
+
+    // Reconcile only on a fresh snapshot or configuration change. Never replay a
+    // test on reconnect, and never stop someone else's independently active output.
+    fn reconcile_ha_outputs(&mut self, now: Instant) {
+        let ringing = self.panel.local_bell_active(now);
+        self.ha_bell_active = ringing;
+        let outputs = &self.cfg.home_assistant.siren_outputs;
+        let mut stop = std::collections::BTreeSet::new();
+        for id in &self.ha_driven {
+            if !(ringing && outputs.contains(id)) && !self.ha_output_tests.contains_key(id) {
+                stop.insert(id.clone());
+            }
+        }
+        let start = outputs.iter().filter(|id| ringing &&
+            !self.home.entities.get(*id).is_some_and(ha::Entity::is_output_on)).cloned().collect();
+        self.drive_ha_outputs(now, false, stop);
+        self.drive_ha_outputs(now, true, start);
     }
 
     fn sync_ha_sirens(&mut self, now: Instant) {
@@ -2104,21 +2153,19 @@ impl Engine {
         let old_phone = NtfyCfg::from(&self.cfg.operator);
         let new_phone = NtfyCfg::from(&new.operator);
         let destination_changed = (old_phone.enabled && !new_phone.enabled) || old_phone.topic_url() != new_phone.topic_url() || old_phone.token != new_phone.token;
+        if hub_changed || model_changed {
+            self.stop_ha_outputs(now, false);
+            self.ha_bell_active = false;
+            if hub_changed {
+                // Entity IDs have meaning only on the original server.
+                self.ha_driven.clear();
+                self.ha_bell_cmd_target = None;
+                self.ha_bell_cmd_until = None;
+            }
+        }
         self.cfg = new;
         if model_changed {
             self.save(true);
-            if self.home.online {
-                if self.ha_bell_active {
-                    for entity_id in &self.cfg.home_assistant.siren_outputs {
-                        self.hub.set_output(self.hub_epoch, entity_id.clone(), false);
-                    }
-                }
-                for entity_id in self.ha_output_tests.keys() {
-                    self.hub.set_output(self.hub_epoch, entity_id.clone(), false);
-                }
-            }
-            self.ha_bell_active = false;
-            self.ha_output_tests.clear();
             self.audio.send(AudioCmd::Silence);
             let _ = self.memo.send(crate::audio::memo::Command::Cancel);
             self.zone_pend = [None; MAX_PANEL_ZONES];
@@ -2247,7 +2294,8 @@ impl Engine {
         } else if sync_bypasses_changed {
             self.sync_physical_panel(false, now);
         }
-        if sirens_changed {
+        if sirens_changed && self.home.online {
+            self.reconcile_ha_outputs(now);
             self.sync_ha_sirens(now);
         }
     }
@@ -2345,18 +2393,9 @@ impl Engine {
                 Out::Snapshot(_) => {}
                 Out::Disarmed { after_alarm } => {
                     self.entry_evidence = None;
-                    if self.home.online && (self.ha_bell_active || self.panel.ha_external_siren.is_some()) {
+                    if self.ha_bell_active || self.panel.ha_external_siren.is_some() || !self.ha_output_tests.is_empty() {
                         self.ha_bell_active = false;
-                        self.ha_bell_cmd_until = Some(now + Duration::from_secs(2));
-                        self.ha_bell_cmd_target = Some(false);
-                        self.ha_output_tests.clear();
-                        self.panel.ha_external_siren = None;
-                        self.panel.ha_external_siren_label = None;
-                        for entity_id in &self.cfg.home_assistant.siren_outputs {
-                            if self.home.entities.get(entity_id).map_or(true, ha::Entity::is_writable_output) {
-                                self.hub.set_output(self.hub_epoch, entity_id.clone(), false);
-                            }
-                        }
+                        self.stop_ha_outputs(now, true);
                     }
                     let res = self.op.disarmed(after_alarm, now, &self.cfg.operator);
                     self.handle_op(res);
@@ -2681,24 +2720,10 @@ impl Engine {
         let local_bell = self.panel.local_bell_active(now);
         if local_bell != self.ha_bell_active {
             self.ha_bell_active = local_bell;
-            self.ha_bell_cmd_until = Some(now + Duration::from_secs(2));
-            self.ha_bell_cmd_target = Some(local_bell);
-            if self.home.online {
-                for entity_id in &self.cfg.home_assistant.siren_outputs {
-                    let writable = self
-                        .home
-                        .entities
-                        .get(entity_id)
-                        .map_or(true, ha::Entity::is_writable_output);
-                    if writable {
-                        self.hub.set_output(self.hub_epoch, entity_id.clone(), local_bell);
-                    }
-                }
-            }
-            if !local_bell {
-                self.ha_output_tests.clear();
-                self.panel.ha_external_siren = None;
-                self.panel.ha_external_siren_label = None;
+            if local_bell {
+                self.drive_ha_outputs(now, true, self.cfg.home_assistant.siren_outputs.iter().cloned().collect());
+            } else {
+                self.stop_ha_outputs(now, false);
             }
         }
         // Auto-turn-off timed HA siren test bursts (e.g. "Test (3s)").
@@ -2709,22 +2734,15 @@ impl Engine {
                 .filter(|(_, until)| now >= **until)
                 .map(|(id, _)| id.clone())
                 .collect();
+            let mut stop = std::collections::BTreeSet::new();
             for id in expired {
                 self.ha_output_tests.remove(&id);
-                if self.home.online && !self.ha_bell_active {
-                    let writable = self
-                        .home
-                        .entities
-                        .get(&id)
-                        .map_or(true, ha::Entity::is_writable_output);
-                    if writable {
-                        self.hub.set_output(self.hub_epoch, id, false);
-                    }
+                if self.ha_driven.contains(&id) && !(self.ha_bell_active && self.cfg.home_assistant.siren_outputs.contains(&id)) {
+                    stop.insert(id);
                 }
             }
+            self.drive_ha_outputs(now, false, stop);
             if self.ha_output_tests.is_empty() {
-                self.ha_bell_cmd_until = Some(now + Duration::from_secs(2));
-                self.ha_bell_cmd_target = Some(false);
                 self.panel.ha_external_siren = None;
                 self.panel.ha_external_siren_label = None;
                 self.panel.dirty = true;
@@ -2790,16 +2808,7 @@ impl Engine {
                 self.op.note_shutdown(&name);
             }
         }
-        if self.home.online {
-            if self.ha_bell_active {
-                for entity_id in &self.cfg.home_assistant.siren_outputs {
-                    self.hub.set_output(self.hub_epoch, entity_id.clone(), false);
-                }
-            }
-            for entity_id in self.ha_output_tests.keys() {
-                self.hub.set_output(self.hub_epoch, entity_id.clone(), false);
-            }
-        }
+        self.stop_ha_outputs(Instant::now(), false);
         self.audio.send(AudioCmd::Silence);
         self.awake.set(false);
         self.save(true);
@@ -3041,15 +3050,16 @@ fn run_network_keypad(
     let mut last_voice_level = None;
     let mut last_buzzer = None;
     let mut prior_view = None;
+    let mut prior_panel: Option<Arc<lan::Snapshot>> = None;
     let mut camera_armed = false;
     network_audio(&cfg, &audio, model);
     loop {
-        let now = Instant::now();
         let inputs = match rx.recv_timeout(Duration::from_millis(55)) {
             Ok(first) => Some(first).into_iter().chain(rx.try_iter()).take(64).collect::<Vec<_>>(),
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => break,
         };
+        let now = Instant::now();
         for msg in inputs {
             match msg {
                 EngineMsg::Shutdown => {
@@ -3106,7 +3116,7 @@ fn run_network_keypad(
         };
         lan.camera(camera);
         let remote = lan.remote();
-        let fresh = remote.as_ref().is_some_and(|r| now.saturating_duration_since(r.received) < Duration::from_millis(1500));
+        let fresh = remote.as_ref().is_some_and(|r| r.fresh(now));
         let (wanted_sounder, wanted_bell) = if let Some(r) = remote.as_ref().filter(|_| fresh) {
             if model != r.panel.model {
                 model = r.panel.model;
@@ -3154,8 +3164,21 @@ fn run_network_keypad(
             bell = wanted_bell;
             audio.send(AudioCmd::Bell(bell));
         }
+        // A heartbeat usually changes only the receipt time. Rebuild the zone
+        // list and LCD strings only when something visible actually changed.
+        let left = remote.as_ref().and_then(|r| r.deadline).map(|d| d.saturating_duration_since(now));
+        let marker = (fresh, left.filter(|_| fresh).map(|t| t.as_nanos().div_ceil(1_000_000_000)));
+        // Separate hosts may reuse the same epoch and revision numbers.
+        let same_panel = match (&prior_panel, &remote) {
+            (Some(old), Some(current)) => Arc::ptr_eq(old, &current.panel),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_panel && prior_view == Some(marker) { continue; }
+        prior_panel = remote.as_ref().map(|r| r.panel.clone());
+        prior_view = Some(marker);
         let new_view = if let Some(r) = remote {
-            r.panel.view(fresh, r.deadline.map(|d| d.saturating_duration_since(now)))
+            r.panel.view(fresh, left)
         } else {
             View { model, status: StatusKind::NotReady, status_title: "Network keypad".into(),
                 status_detail: "Pair with a RoomGuard host in Settings → Network".into(), ..View::default() }
@@ -3164,12 +3187,8 @@ fn run_network_keypad(
             camera_armed = new_view.armed;
             cam.send(CamCmd::Armed(camera_armed));
         }
-        let marker = (new_view.seq, fresh, new_view.status_detail.clone());
-        if prior_view.as_ref() != Some(&marker) {
-            prior_view = Some(marker);
-            if let Ok(mut view) = view.lock() { *view = Arc::new(new_view); }
-            ctx.request_repaint();
-        }
+        if let Ok(mut view) = view.lock() { *view = Arc::new(new_view); }
+        ctx.request_repaint();
     }
     audio.send(AudioCmd::Silence);
     cam.send(CamCmd::Shutdown);
@@ -3200,6 +3219,63 @@ mod network_tests {
 
     fn remote(engine: &mut Engine, station: &str, epoch: u64, keys: &[u8], now: Instant) {
         engine.network_input(station.into(), 1, epoch, 0, keys.to_vec(), now);
+    }
+
+    fn siren_snapshot(id: &str, state: &str) -> ha::Update {
+        let entity = serde_json::from_value(serde_json::json!({"entity_id": id, "state": state})).unwrap();
+        ha::Update::Snapshot([(id.to_owned(), entity)].into_iter().collect())
+    }
+
+    #[test]
+    fn disconnected_test_retries_stop_on_reconnect_and_ignores_old_ack() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Vista20p, now);
+        let outputs = engine.hub.record_outputs();
+        let id = "siren.test";
+        engine.home_update(siren_snapshot(id, "off"), now);
+        let test = || EngineMsg::TestHaOutput { entity_id: id.into(), on: true, auto_off_secs: Some(3) };
+        let ack = || ha::Update::OutputResult { entity_id: id.into(), on: false, result: Ok(()) };
+        engine.handle(test());
+        assert_eq!(outputs(), vec![(id.into(), true)]);
+        engine.home_update(ha::Update::Connection(ha::ConnectionState::Disconnected), now);
+        let later = now + Duration::from_secs(5);
+        engine.tick_at(later, 0);
+        assert!(engine.ha_output_tests.is_empty());
+        assert!(engine.ha_driven.contains(id));
+        assert!(outputs().is_empty());
+        engine.home_update(siren_snapshot(id, "on"), later);
+        assert_eq!(outputs(), vec![(id.into(), false)]);
+        assert_eq!(engine.ha_bell_cmd_target, Some(false));
+        assert_eq!(engine.ha_bell_cmd_until, Some(later + Duration::from_secs(2)));
+        assert!(engine.panel.ha_external_siren.is_none());
+        engine.handle(test());
+        engine.home_update(ack(), later);
+        assert!(engine.ha_driven.contains(id));
+        engine.handle(EngineMsg::SilenceHaSiren);
+        assert_eq!(outputs(), vec![(id.into(), true), (id.into(), false)]);
+        engine.home_update(ack(), later);
+        assert!(engine.ha_driven.is_empty());
+    }
+
+    #[test]
+    fn reconnect_distinguishes_external_sirens_and_local_bells() {
+        let now = Instant::now();
+        let mut engine = network_engine(Model::Pc1832, now);
+        let outputs = engine.hub.record_outputs();
+        let id = "siren.hall";
+        engine.cfg.home_assistant.siren_outputs.push(id.into());
+        engine.home_update(siren_snapshot(id, "on"), now);
+        assert!(engine.ha_driven.is_empty());
+        assert!(engine.panel.ha_external_siren.is_some());
+        assert!(outputs().is_empty());
+        engine.home_update(ha::Update::Connection(ha::ConnectionState::Disconnected), now);
+        engine.panel.walk_burst_until = Some(now + Duration::from_secs(3));
+        engine.tick_at(now, 0);
+        assert!(engine.ha_driven.is_empty());
+        engine.home_update(siren_snapshot(id, "off"), now);
+        assert!(engine.ha_driven.contains(id));
+        assert_eq!(engine.ha_bell_cmd_target, Some(true));
+        assert_eq!(outputs(), vec![(id.into(), true)]);
     }
 
     #[test]

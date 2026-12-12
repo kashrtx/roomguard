@@ -145,6 +145,7 @@ jobs:
               --out "$apk" "$unsigned"
             "$tools/apksigner" verify --min-sdk-version 23 "$apk"
           fi
+          python3 android/check-keypad-assets.py "$apk"
           "$tools/aapt2" dump badging "$apk" | sed -n '1p' | grep -F "versionName='$version'"
       - name: Enable Android emulator acceleration
         if: github.ref != 'refs/heads/experimental/roomguard'

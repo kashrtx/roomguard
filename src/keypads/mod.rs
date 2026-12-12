@@ -1,4 +1,4 @@
-//! The two keypads, drawn entirely in code with realistic glossy molded
+//! The three keypads, drawn entirely in code with realistic glossy molded
 //! plastics, optical LCD depth, recessed LED lenses, and animated flip covers.
 
 pub mod classic;
@@ -157,9 +157,9 @@ impl KeyInput {
         let down = !self.wait_for_pointer_release && resp.is_pointer_button_down_on();
         // The pointer reaching a key wakes the sound output before the click,
         // so even the first press after a quiet spell beeps.
-        let t_now = ui.input(|i| i.time);
-        if (resp.hovered() || down) && t_now - self.last_wake > 1.5 {
-            self.last_wake = t_now;
+        let now = ui.input(|i| i.time);
+        if (resp.hovered() || down) && now - self.last_wake > 1.5 {
+            self.last_wake = now;
             audio.send(AudioCmd::Wake);
         }
         // A quick tap, or the click that also focuses the window, can deliver
@@ -167,7 +167,6 @@ impl KeyInput {
         // the button is never seen held, so handle that case explicitly.
         let tapped = !self.wait_for_pointer_release && resp.clicked();
         let was = self.down.contains(&key);
-        let now = ui.input(|i| i.time);
         if down && !was {
             self.down.insert(key);
             engine.send(EngineMsg::Key { key, down: true });
@@ -186,12 +185,15 @@ impl KeyInput {
             surrender_text_focus(ui);
             ui.ctx().request_repaint();
         }
-        self.flash.retain(|(_, t)| now - *t < 0.12);
         down || self.kb_down.contains_key(&key) || self.flash.iter().any(|(k, _)| *k == key)
     }
 
     pub fn supervise(&mut self, ctx: &egui::Context, engine: &EngineHandle, model: Model, modal: bool) {
         let (now, focused, pointer_down) = ctx.input(|i| (i.time, i.focused, i.pointer.any_down()));
+        self.flash.retain(|(_, t)| now - *t < 0.12);
+        if let Some((_, time)) = self.flash.first() {
+            ctx.request_repaint_after(Duration::from_secs_f64((time + 0.12 - now).max(0.0)));
+        }
         if !pointer_down {
             self.wait_for_pointer_release = false;
         }
@@ -233,70 +235,75 @@ impl KeyInput {
             return false;
         }
         let mut any = false;
-        let (events, now) = ctx.input(|i| (i.events.clone(), i.time));
-        for ev in events {
-            match ev {
-                egui::Event::Text(t) => {
-                    for ch in t.chars() {
-                        let k = match ch {
-                            '0'..='9' => Some(Key::Digit(ch as u8 - b'0')),
-                            '*' => Some(Key::Star),
-                            '#' => Some(Key::Hash),
+        // Borrow the event list. It can also contain full screenshots and paste data.
+        let now = ctx.input(|input| {
+            let now = input.time;
+            for ev in &input.events {
+                match ev {
+                    egui::Event::Text(t) => {
+                        for ch in t.chars() {
+                            let k = match ch {
+                                '0'..='9' => Some(Key::Digit(ch as u8 - b'0')),
+                                '*' => Some(Key::Star),
+                                '#' => Some(Key::Hash),
+                                _ => None,
+                            };
+                            if let Some(k) = k {
+                                self.kb_down.retain(|key, _| !key.is_emergency());
+                                engine.send(EngineMsg::Key { key: k, down: true });
+                                engine.send(EngineMsg::Key { key: k, down: false });
+                                self.flash.push((k, now));
+                                any = true;
+                            }
+                        }
+                    }
+                    egui::Event::Key { key, pressed, repeat, .. } => {
+                        if *repeat {
+                            continue;
+                        }
+                        let lcd = model == Model::Pc1832;
+                        let k = match key {
+                            egui::Key::F => Some(Key::Fire),
+                            egui::Key::A => Some(Key::Aux),
+                            egui::Key::P => Some(Key::Panic),
+                            egui::Key::Enter | egui::Key::Escape => Some(Key::Hash),
+                            egui::Key::ArrowLeft if lcd => Some(Key::Left),
+                            egui::Key::ArrowRight if lcd => Some(Key::Right),
+                            egui::Key::F1 if lcd => Some(Key::Stay),
+                            egui::Key::F2 if lcd => Some(Key::Away),
+                            egui::Key::F3 if lcd => Some(Key::Chime),
+                            egui::Key::F4 if lcd => Some(Key::Reset),
+                            egui::Key::F5 if lcd => Some(Key::Exit),
                             _ => None,
                         };
                         if let Some(k) = k {
-                            self.kb_down.retain(|key, _| !key.is_emergency());
-                            engine.send(EngineMsg::Key { key: k, down: true });
-                            engine.send(EngineMsg::Key { key: k, down: false });
-                            self.flash.push((k, now));
-                            any = true;
-                        }
-                    }
-                }
-                egui::Event::Key { key, pressed, repeat, .. } => {
-                    if repeat {
-                        continue;
-                    }
-                    let lcd = model == Model::Pc1832;
-                    let k = match key {
-                        egui::Key::F => Some(Key::Fire),
-                        egui::Key::A => Some(Key::Aux),
-                        egui::Key::P => Some(Key::Panic),
-                        egui::Key::Enter | egui::Key::Escape => Some(Key::Hash),
-                        egui::Key::ArrowLeft if lcd => Some(Key::Left),
-                        egui::Key::ArrowRight if lcd => Some(Key::Right),
-                        egui::Key::F1 if lcd => Some(Key::Stay),
-                        egui::Key::F2 if lcd => Some(Key::Away),
-                        egui::Key::F3 if lcd => Some(Key::Chime),
-                        egui::Key::F4 if lcd => Some(Key::Reset),
-                        egui::Key::F5 if lcd => Some(Key::Exit),
-                        _ => None,
-                    };
-                    if let Some(k) = k {
-                        if pressed {
-                            self.kb_down.retain(|key, _| !key.is_emergency());
-                            self.kb_down.insert(k, now);
-                            any = true;
-                            if k.is_emergency() {
-                                engine.send(EngineMsg::KeyboardEmergency { model, key: k, held_for: None });
-                            } else {
-                                engine.send(EngineMsg::Key { key: k, down: true });
-                            }
-                        } else if let Some(started) = self.kb_down.remove(&k) {
-                            if k.is_emergency() {
-                                // Without a release, a lost keyboard cannot
-                                // leave an emergency shortcut held forever.
-                                let held_for = Some(Duration::from_secs_f64((now - started).max(0.0)));
-                                engine.send(EngineMsg::KeyboardEmergency { model, key: k, held_for });
-                            } else {
-                                engine.send(EngineMsg::Key { key: k, down: false });
+                            if *pressed {
+                                self.kb_down.retain(|key, _| !key.is_emergency());
+                                self.kb_down.insert(k, now);
+                                any = true;
+                                if k.is_emergency() {
+                                    engine.send(EngineMsg::KeyboardEmergency { model, key: k, held_for: None });
+                                } else {
+                                    engine.send(EngineMsg::Key { key: k, down: true });
+                                }
+                            } else if let Some(started) = self.kb_down.remove(&k) {
+                                if k.is_emergency() {
+                                    // Without a release, a lost keyboard cannot
+                                    // leave an emergency shortcut held forever.
+                                    let held_for = Some(Duration::from_secs_f64((now - started).max(0.0)));
+                                    engine.send(EngineMsg::KeyboardEmergency { model, key: k, held_for });
+                                } else {
+                                    engine.send(EngineMsg::Key { key: k, down: false });
+                                }
                             }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
+            now
+        });
+        if any { ctx.request_repaint_after(Duration::from_millis(120)); }
         if any && now - self.last_wake > 1.5 {
             self.last_wake = now;
             audio.send(AudioCmd::Wake);

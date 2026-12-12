@@ -109,6 +109,7 @@ final class LanClient {
     }
     synchronized void stop() {
         generation.incrementAndGet();
+        synchronized (pollWake) { pollWake.notifyAll(); }
         Socket old = socket;
         socket = null;
         if (old != null) {
@@ -246,6 +247,7 @@ final class LanClient {
             try (Wire wire = connect(address, pin, id)) {
                 JSONObject response = wire.call(new JSONObject().put("type", "login")
                     .put("device", credential.getString("device")).put("token", credential.getString("token")));
+                if (!live(id)) return;
                 if (response.optString("type").equals("error")) {
                     status(response.optString("message", "Pair this keypad again."));
                     return;
@@ -287,8 +289,13 @@ final class LanClient {
                         epoch = panel.optLong("epoch");
                         // A retransmit can inflate the round trip before the host samples its clock.
                         long transit = Math.min(POLL_INTERVAL / 2, (now - before) / 2);
-                        state = new State(panel, now, left < 0 ? -1 : now + Math.max(0, left - transit));
-                        if (next != null) ui.post(listener::changed);
+                        // Serialize publication with stop() so an old connection
+                        // cannot restore a fresh panel after a pause or unpair.
+                        synchronized (this) {
+                            if (!live(id)) return;
+                            state = new State(panel, now, left < 0 ? -1 : now + Math.max(0, left - transit));
+                        }
+                        if (next != null) ui.post(() -> { if (live(id)) listener.changed(); });
                     }
                     long interval = left > 0 && left <= 1000 ? FINAL_COUNTDOWN_POLL : POLL_INTERVAL;
                     synchronized (pollWake) {
@@ -301,11 +308,13 @@ final class LanClient {
                     }
                 }
             } catch (Exception e) {
-                if (!live(id)) return;
-                keys.clear();
-                State previous = state;
-                if (previous != null) state = new State(previous.panel, -10000, -1);
-                status("Host disconnected · reconnecting");
+                synchronized (this) {
+                    if (!live(id)) return;
+                    keys.clear();
+                    State previous = state;
+                    if (previous != null) state = new State(previous.panel, -10000, -1);
+                    status("Host disconnected · reconnecting");
+                }
                 for (Host host : find(null)) {
                     if (pin.equals(host.fingerprint)) { address = host.address; break; }
                 }

@@ -448,16 +448,9 @@ fn draw_pill_key(p: &Painter, xf: &Xf, rect: Rect, face: Face, held: bool, l: f3
     };
     let top_lit = mix(dim(top, l), Color32::from_rgb(0x4E, 0x9C, 0x62), back * 0.45);
     let bot_lit = mix(dim(bot, l), Color32::from_rgb(0x36, 0x78, 0x48), back * 0.45);
-    paint::grad_rrect(
-        p,
-        k,
-        r,
-        top_lit,
-        bot_lit,
-        Some(Stroke::new(xf.s(0.8), dim(Color32::from_rgb(0x74, 0x82, 0x87), l))),
+    paint::molded_key(
+        p, k, r, top_lit, bot_lit, Stroke::new(xf.s(0.8), dim(Color32::from_rgb(0x74, 0x82, 0x87), l)), held,
     );
-    // Glossy convex upper sheen on silicone pill
-    paint::gloss_band(p, k, r, if held { 0.06 * l } else { 0.17 * l });
 
     let glow_ink = Color32::from_rgb(0xD8, 0xFF, 0xD6);
     let ink = mix(dim(Color32::from_rgb(0x1E, 0x25, 0x29), l.max(0.55)), glow_ink, back * 0.92);
@@ -797,28 +790,30 @@ fn draw_lcd(
     let ghost = Color32::from_rgba_unmultiplied(10, 44, 10, (12.0 + 10.0 * k) as u8);
     let sh_off = Vec2::new(pitch * 0.34, pitch * 0.38);
 
-    let blink = (t * 2.0).fract() < 0.5;
+    let blink = t.rem_euclid(1.0) < 0.5;
+    let mut dots = paint::LcdDots::new(p);
     for (row, line) in lines.iter().enumerate() {
-        let chars: Vec<char> = line.chars().collect();
+        let mut chars = line.chars();
         for col in 0..cols {
-            let ch = chars.get(col).copied().unwrap_or(' ');
+            let glyph = lcd_font::glyph(chars.next().unwrap_or(' '));
             let cx = x0 + (col * 6) as f32 * pitch;
             let cy = y0 + row as f32 * 10.5 * pitch;
             let show_cursor = blink && cursor == Some((row, col));
             for gx in 0..5 {
                 for gy in 0..8 {
-                    let lit = lcd_font::dot(ch, gx, gy) || (gy == 7 && show_cursor);
+                    let lit = glyph[gx] & (1 << gy) != 0 || (gy == 7 && show_cursor);
                     let pos = Pos2::new(cx + gx as f32 * pitch, cy + gy as f32 * pitch);
                     let r = Rect::from_min_size(pos, Vec2::splat(dot));
                     if lit {
                         // Polarizer reflector depth shadow behind glass
-                        p.rect_filled(r.translate(sh_off), dot * 0.14, shadow_col);
-                        p.rect_filled(r, dot * 0.14, on);
+                        dots.dot(r.translate(sh_off), shadow_col);
+                        dots.dot(r, on);
                     } else {
-                        p.rect_filled(r, dot * 0.14, ghost);
+                        dots.dot(r, ghost);
                     }
                 }
             }
         }
     }
+    dots.paint(p);
 }

@@ -212,19 +212,80 @@ pub fn gloss_band(p: &Painter, rect: Rect, r: f32, strength: f32) {
     );
 }
 
-/// A smooth vertical-gradient circle (for glossy domed round keys).
-pub fn grad_circle(p: &Painter, center: Pos2, radius: f32, top: Color32, bottom: Color32, outline: Option<Stroke>) {
-    if radius <= 0.5 {
-        return;
+/// A single convex cap with a rounded shoulder. Reuse the same perimeter
+/// at three depths so the highlight follows the molding, including pill ends.
+pub fn molded_key(p: &Painter, rect: Rect, radius: f32, top: Color32, bottom: Color32, edge: Stroke, pressed: bool) {
+    let width = rect.width().min(rect.height());
+    if width < 1.0 { return; }
+    let outline = rounded_points(rect, radius, 7);
+    let n = outline.len() as u32;
+    let mut mesh = Mesh::default();
+    mesh.vertices.reserve(1 + 3 * outline.len());
+    mesh.indices.reserve(15 * outline.len());
+    let light = top.r() as f32 / 255.0;
+    let lift = if pressed { 0.025 } else { 0.085 };
+    let center = rect.center() - rect.size() * Vec2::new(0.055, 0.12);
+    mesh.colored_vertex(center, mix(mix(top, bottom, 0.33), Color32::WHITE, lift * light));
+    let inset = width * if pressed { 0.055 } else { 0.095 };
+    for (ring, depth) in [1.0, 0.42, 0.0].into_iter().enumerate() {
+        let start = 1 + ring as u32 * n;
+        for (i, &q) in outline.iter().enumerate() {
+            let v = (q - rect.center()) / (rect.size() * 0.5);
+            let pos = q - v * (depth * inset);
+            let base = mix(top, bottom, (v.y + 1.0) * 0.5);
+            let incidence = (-v.y - 0.26 * v.x).clamp(-1.0, 1.0);
+            let color = match ring {
+                0 => base,
+                1 => mix(base, Color32::WHITE, incidence.max(0.0) * light * if pressed { 0.1 } else { 0.38 }),
+                _ => mix(base, Color32::BLACK, 0.16 - incidence * 0.14),
+            };
+            mesh.colored_vertex(pos, color);
+            let a = start + i as u32;
+            let b = start + (i as u32 + 1) % n;
+            if ring == 0 {
+                mesh.add_triangle(0, a, b);
+            } else {
+                mesh.add_triangle(a - n, a, b);
+                mesh.add_triangle(a - n, b, b - n);
+            }
+        }
     }
-    let n = 28usize;
-    let pts: Vec<Pos2> = (0..n)
-        .map(|i| {
-            let a = std::f32::consts::TAU * i as f32 / n as f32;
-            center + Vec2::new(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    grad_poly_v(p, &pts, center.y - radius, center.y + radius, top, bottom, outline);
+    p.add(Shape::mesh(mesh));
+    p.add(Shape::closed_line(outline, edge));
+}
+
+/// One mesh for the entire 2×16 display. The transparent outer ring
+/// preserves subpixel coverage when the panel is resized or scaled.
+pub struct LcdDots {
+    mesh: Mesh,
+    feather: f32,
+}
+
+impl LcdDots {
+    pub fn new(p: &Painter) -> Self {
+        let mut mesh = Mesh::default();
+        mesh.vertices.reserve(8 * 1700);
+        mesh.indices.reserve(30 * 1700);
+        Self { mesh, feather: 0.45 / p.ctx().pixels_per_point() }
+    }
+
+    pub fn dot(&mut self, rect: Rect, color: Color32) {
+        let f = self.feather.min(rect.width().min(rect.height()) * 0.45);
+        let i = self.mesh.vertices.len() as u32;
+        self.mesh.add_colored_rect(rect.shrink(f), color);
+        let outer = rect.expand(f);
+        for pos in [outer.left_top(), outer.right_top(), outer.left_bottom(), outer.right_bottom()] {
+            self.mesh.colored_vertex(pos, Color32::TRANSPARENT);
+        }
+        for (a, b) in [(i, i+1), (i+1, i+3), (i+3, i+2), (i+2, i)] {
+            self.mesh.add_triangle(a, a+4, b+4);
+            self.mesh.add_triangle(a, b+4, b);
+        }
+    }
+
+    pub fn paint(self, p: &Painter) {
+        p.add(Shape::mesh(self.mesh));
+    }
 }
 
 pub fn shadow(p: &Painter, rect: Rect, r: f32, offset: Vec2, blur: f32, color: Color32) {

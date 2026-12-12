@@ -900,6 +900,16 @@ pub struct Handle {
 }
 
 impl Handle {
+    #[cfg(test)]
+    pub fn record_outputs(&mut self) -> impl Fn() -> Vec<(String, bool)> + 'static {
+        let (tx, rx) = mpsc::channel();
+        self.calls = tx;
+        move || rx.try_iter().filter_map(|call| match call.kind {
+            CallKind::Output { on } => Some((call.entity_id, on)),
+            _ => None,
+        }).collect()
+    }
+
     pub fn configure(&self, cfg: &Config, epoch: u64) {
         let _ = self.config.send(cfg.enabled.then(|| connection(cfg, epoch)));
     }

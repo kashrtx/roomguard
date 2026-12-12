@@ -85,6 +85,8 @@ public final class MainActivity extends Activity implements LanClient.Listener {
     private long audioEvent = -1, remoteAudio, downAt, saveAt;
     private int held = -1;
     private String audioStamp = "";
+    private JSONObject lastAudioPanel;
+    private boolean lastSiren;
     private boolean practiceMode, resumed, refreshQueued;
     private boolean coverOpen = true, fullCover;
     private boolean exitLocked, startedLockTask;
@@ -164,8 +166,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         practice.save();
         homePanel.resetInput();
         homePanel.save();
-        audioStamp = "";
-        audioEvent = -1;
+        resetHostAudio();
         held = -1;
         super.onStop();
     }
@@ -553,6 +554,36 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         paint();
     }
 
+    private void resetHostAudio() {
+        lastAudioPanel = null;
+        audioStamp = "";
+        audioEvent = -1;
+    }
+
+    private void updateHostAudio(boolean siren) {
+        String stamp = shownModel + "|" + siren + "|" + display.optInt("buzzer") + "|" + display.opt("sounder")
+            + "|" + display.optString("bell") + "|" + display.optString("siren") + "|" + display.optInt("voice_level", 3);
+        if (!stamp.equals(audioStamp)) {
+            audioStamp = stamp;
+            PanelCore.audioRemote(remoteAudio, PanelCore.model(shownModel), display.optInt("buzzer", 12), siren, display.toString());
+            audio.wake();
+        }
+        JSONArray events = display.optJSONArray("audio");
+        long previousAudio = audioEvent;
+        if (events != null) for (int i = 0; i < events.length(); i++) {
+            JSONArray event = events.optJSONArray(i);
+            if (event == null) continue;
+            long sequence = event.optLong(0);
+            Object cue = event.opt(1);
+            if (cue != null && previousAudio >= 0 && sequence > previousAudio) {
+                PanelCore.audioEvent(remoteAudio, cue.toString());
+                audio.wake();
+            }
+            audioEvent = Math.max(audioEvent, sequence);
+        }
+        if (audioEvent < 0) audioEvent = 0;
+    }
+
     private void paint() {
         if (!resumed) return;
         LanClient.State state = lan.state();
@@ -637,28 +668,14 @@ public final class MainActivity extends Activity implements LanClient.Listener {
         boolean siren = preferences.getBoolean("siren", false);
         if (fresh) {
             audio.source(remoteAudio);
-            String stamp = shownModel + "|" + siren + "|" + display.optInt("buzzer") + "|" + display.opt("sounder")
-                + "|" + display.optString("bell") + "|" + display.optString("siren") + "|" + display.optInt("voice_level", 3);
-            if (!stamp.equals(audioStamp)) {
-                audioStamp = stamp;
-                PanelCore.audioRemote(remoteAudio, PanelCore.model(shownModel), display.optInt("buzzer", 12), siren, display.toString());
-                audio.wake();
+            // Heartbeats reuse the panel JSON. Only new snapshots carry audio events.
+            if (display != lastAudioPanel || siren != lastSiren) {
+                lastAudioPanel = display;
+                lastSiren = siren;
+                updateHostAudio(siren);
             }
-            JSONArray events = display.optJSONArray("audio");
-            long previousAudio = audioEvent;
-            if (events != null) for (int i = 0; i < events.length(); i++) {
-                JSONArray event = events.optJSONArray(i);
-                if (event == null) continue;
-                long sequence = event.optLong(0);
-                Object cue = event.opt(1);
-                if (cue != null && previousAudio >= 0 && sequence > previousAudio) {
-                    PanelCore.audioEvent(remoteAudio, cue.toString());
-                    audio.wake();
-                }
-                audioEvent = Math.max(audioEvent, sequence);
-            }
-            if (audioEvent < 0) audioEvent = 0;
         } else if (local) {
+            resetHostAudio();
             long source = localPanel().handle();
             audio.source(source);
             if (PanelCore.siren(source, siren)) audio.wake();
@@ -668,8 +685,7 @@ public final class MainActivity extends Activity implements LanClient.Listener {
             }
         } else {
             audio.source(0);
-            audioStamp = "";
-            audioEvent = -1;
+            resetHostAudio();
         }
         if (pairingNotice != null && !lan.message().equals(lastPairingMessage)) {
             lastPairingMessage = lan.message();

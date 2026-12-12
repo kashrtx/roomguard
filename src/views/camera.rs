@@ -123,6 +123,16 @@ fn draw_zone_box(p: &Painter, rr: Rect, col: Color32, tag: &str, active: bool) {
 }
 
 impl CameraView {
+    /// Reserve input for the entire drawing frame, including the cancelling key.
+    pub fn drawing_input(&mut self, escape: bool) -> bool {
+        if self.draw == Draw::Off { return false; }
+        if escape {
+            self.draw = Draw::Off;
+            self.drag_from = None;
+        }
+        true
+    }
+
     pub fn start_draw_zone(&mut self, zone: u8) {
         self.draw = Draw::Zone(zone);
         self.drag_from = None;
@@ -1048,6 +1058,22 @@ fn draw_overlay(
             p.rect_filled(pill, 5.0, Color32::from_black_alpha(165));
             p.galley(pill.min + Vec2::new(7.0, 3.0), g, col);
             y += pill_h + 5.0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod drawing_tests {
+    use super::*;
+
+    #[test]
+    fn escape_cancels_drag_and_does_not_reach_keypad() {
+        for draw in [Draw::Zone(1), Draw::Ignore] {
+            let mut camera = CameraView { draw, drag_from: Some(Pos2::ZERO), ..Default::default() };
+            assert!(camera.drawing_input(false));
+            assert!(camera.drawing_input(true));
+            assert!(camera.drag_from.is_none());
+            assert!(!camera.drawing_input(true));
         }
     }
 }

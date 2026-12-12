@@ -174,6 +174,17 @@ pub struct Remote {
     pub deadline: Option<Instant>,
     pub received: Instant,
 }
+
+impl Remote {
+    pub fn fresh(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.received) < Duration::from_millis(1300)
+    }
+
+    fn disconnect(&mut self) {
+        self.received = Instant::now() - IO_TIMEOUT;
+        self.deadline = None;
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HostFound {
     pub name: String,
@@ -471,7 +482,7 @@ impl Handle {
         let _ = self.commands.try_send(ClientCmd::Pair { address, code, name, camera });
     }
     pub fn key(&self, key: Key, now: Instant) -> bool {
-        let Some(remote) = self.remote().filter(|r| now.saturating_duration_since(r.received) < Duration::from_millis(1300)) else { return false; };
+        let Some(remote) = self.remote().filter(|r| r.fresh(now)) else { return false; };
         self.commands.try_send(ClientCmd::Key { key: key_id(key), epoch: remote.panel.epoch, at: now }).is_ok()
     }
     pub fn remote(&self) -> Option<Remote> { self.state().remote.clone() }
@@ -1070,7 +1081,7 @@ fn client(handle: &Handle, cfg: &Config, commands: Receiver<ClientCmd>) {
                 keys.clear();
                 wire = None;
                 let mut s = handle.state();
-                if let Some(r) = s.remote.as_mut() { r.received = Instant::now() - IO_TIMEOUT; }
+                if let Some(r) = s.remote.as_mut() { r.disconnect(); }
                 drop(s);
                 match join(handle, &address, &code, &name, camera) {
                     Ok(credential) => {
@@ -1176,12 +1187,13 @@ fn client(handle: &Handle, cfg: &Config, commands: Receiver<ClientCmd>) {
                     let deadline = remaining.map(|r| now + r.saturating_sub(transit));
                     s.remote = Some(Remote { panel, deadline, received: now });
                 }
-                handle.context.request_repaint();
+                // The keypad engine repaints after publishing a changed view.
             }
             response => {
                 keys.clear();
                 wire = None;
                 reconnect = Instant::now() + Duration::from_millis(500);
+                if let Some(r) = handle.state().remote.as_mut() { r.disconnect(); }
                 handle.message(match response {
                     Ok(Incoming::Error { message }) => message,
                     _ => "Host disconnected · reconnecting".into(),
@@ -1206,6 +1218,18 @@ mod tests {
     fn identity() -> Identity {
         let cert = rcgen::generate_simple_self_signed(vec!["roomguard.local".into()]).unwrap();
         Identity { cert: cert.cert.der().to_vec(), private_key: cert.key_pair.serialize_der(), devices: Vec::new() }
+    }
+
+    #[test]
+    fn a_disconnect_immediately_invalidates_keys_and_countdown() {
+        let now = Instant::now();
+        let snapshot = Snapshot::new(&View::default(), 1, Pattern::Off, BellPattern::Off, 12, None);
+        let mut remote = Remote { panel: Arc::new(snapshot), deadline: Some(now + IO_TIMEOUT), received: now };
+        assert!(remote.fresh(now));
+        assert!(!remote.fresh(now + Duration::from_millis(1300)));
+        remote.disconnect();
+        assert!(!remote.fresh(Instant::now()));
+        assert!(remote.deadline.is_none());
     }
 
     #[test]

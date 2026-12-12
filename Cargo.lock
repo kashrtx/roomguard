@@ -3730,7 +3730,7 @@ dependencies = [
 
 [[package]]
 name = "roomguard"
-version = "2.4.6"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "cpal",

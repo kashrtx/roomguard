@@ -60,6 +60,7 @@ final class KeypadSurface extends FrameLayout {
     private boolean open, compact, wall, night, shift;
     private JSONObject state = new JSONObject();
     private int down = -1;
+    private long pressId;
     private String lastVisual = "";
 
     private static final class Halo {
@@ -86,6 +87,7 @@ final class KeypadSurface extends FrameLayout {
         this.showDialog = showDialog;
         assets = context.getAssets();
         glyphs = asset("glyphs.bin");
+        setMotionEventSplittingEnabled(true);
         setWillNotDraw(false);
         setBackgroundColor(WALL);
     }
@@ -221,7 +223,16 @@ final class KeypadSurface extends FrameLayout {
         button.setOnTouchListener((view, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (down >= 0) return true;
+                    // Two thumbs can overlap on adjacent digits. Complete the first
+                    // digit immediately, but keep long-press controls exclusive.
+                    if (down >= 0) {
+                        if (down > 11 || key > 11) return true;
+                        int previous = down;
+                        down = -1;
+                        input.key(previous, false, false);
+                        if (!button.isAttachedToWindow()) return true;
+                    }
+                    ++pressId;
                     down = key;
                     input.key(key, true, false);
                     invalidate();
@@ -247,12 +258,13 @@ final class KeypadSurface extends FrameLayout {
 
     private void accessibleHold(Button button, int key) {
         if (down >= 0 || !button.isAttachedToWindow()) return;
+        final long press = ++pressId;
         down = key;
         input.key(key, true, false);
         invalidate();
         String selected = model;
         button.postDelayed(() -> {
-            if (down == key && model.equals(selected) && button.isAttachedToWindow()) {
+            if (pressId == press && down == key && model.equals(selected) && button.isAttachedToWindow()) {
                 down = -1;
                 input.key(key, false, false);
                 invalidate();
@@ -263,7 +275,8 @@ final class KeypadSurface extends FrameLayout {
     @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         if (background == null || getWidth() <= 0 || getHeight() <= 0) return;
         source.set(0, 0, background.getWidth(), background.getHeight());
-        float inset = shift ? getResources().getDisplayMetrics().density * 7 : 0;
+        float inset = shift ? Math.min(getResources().getDisplayMetrics().density * 7,
+            Math.min(getWidth(), getHeight()) * 0.1f) : 0;
         float scale = Math.min((getWidth() - 2 * inset) / source.width(), (getHeight() - 2 * inset) / source.height());
         float w = source.width() * scale;
         float h = source.height() * scale;
@@ -287,13 +300,15 @@ final class KeypadSurface extends FrameLayout {
         canvas.translate(drawBox.left, drawBox.top);
         canvas.scale(drawBox.width() / source.width(), drawBox.height() / source.height());
         JSONArray indicators = state.optJSONArray(model.equals("Pc1550") ? "leds" : "lcd_leds");
-        boolean blink = false;
+        boolean allOn = state.optBoolean("all_on");
+        long nextChange = state.optJSONArray("lcd_cursor") == null ? Long.MAX_VALUE : 500 - time % 500;
         if (indicators != null) {
             // Draw the optical spill on the case first, then each lit lens or symbol.
             for (int i = 0; i < lights.length; i++) {
                 String light = indicators.optString(i);
-                blink |= light.equals("Flash") || light.equals("Fast");
-                lit[i] = light.equals("On") || light.equals("Flash") && time % 1000 < 500
+                if (!allOn && light.equals("Flash")) nextChange = Math.min(nextChange, 500 - time % 500);
+                if (!allOn && light.equals("Fast")) nextChange = Math.min(nextChange, 200 - time % 200);
+                lit[i] = allOn || light.equals("On") || light.equals("Flash") && time % 1000 < 500
                     || light.equals("Fast") && time % 400 < 200;
                 Halo halo = halos[i];
                 if (lit[i] && halo != null) {
@@ -321,7 +336,7 @@ final class KeypadSurface extends FrameLayout {
                 }
             }
         }
-        if (blink || state.optJSONArray("lcd_cursor") != null) postInvalidateDelayed(100);
+        if (nextChange != Long.MAX_VALUE) postInvalidateDelayed(nextChange);
     }
 
     private void drawLcd(Canvas canvas, long time) {
@@ -358,7 +373,8 @@ final class KeypadSurface extends FrameLayout {
                     : lcd.centerY() - 9.25f * pitch + row * 10.5f * pitch;
                 boolean mark = cursor != null && cursor.optInt(0) == row && cursor.optInt(1) == col && time % 1000 < 500;
                 for (int gx = 0; gx < 5; gx++) for (int gy = 0; gy < (vista ? 7 : 8); gy++) {
-                    if (!(allOn || ((glyphs[charIndex + gx] >> gy) & 1) != 0 || !vista && mark && gy == 7)) continue;
+                    boolean pixel = ch == '\u2588' ? gy < 7 : ((glyphs[charIndex + gx] >> gy) & 1) != 0;
+                    if (!(allOn && gy < 7 || pixel || !vista && mark && gy == 7)) continue;
                     float xx = x + gx * dx, yy = y + gy * dy;
                     ink.setColor(0x30132609);
                     canvas.drawRect(xx + shadowX, yy + shadowY, xx + shadowX + dotW, yy + shadowY + dotH, ink);

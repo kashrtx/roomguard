@@ -3,6 +3,26 @@
 Every release lists what changed. The release workflow copies the section for
 each version onto its GitHub release page.
 
+## [3.0.0]
+
+### Keypads and responsiveness
+
+- The Classic, LCD and Voice panels have sculpted keys with softer highlights and more depth. The Voice panel gains recessed speaker slots, a microphone opening and secondary voice labels. The instruction card shows `# 0 *` for voice status.
+- Desktop LCDs draw the entire dot matrix in one batch. Lighting transitions follow elapsed time, and paired desktop keypads skip redundant updates while the host state is unchanged.
+- Pressing Escape while drawing a camera zone cancels the drag without sending a keypad command.
+
+### Android
+
+- Rapid entry with two thumbs can now register overlapping digit taps. Emergency and function holds still require an exclusive press.
+- Voice memos and queued tones can play past one second. Paired keypads honor every voice volume level from 0 to 7. The keypad stops processing repeated audio history between host changes.
+- Wall keypads schedule redraws at blink transitions. The LCD shows solid bars for programming and display tests. Android builds check all 20 layouts for missing or overlapping touch targets.
+
+### Connections and recovery
+
+- A dropped host connection immediately marks the paired desktop keypad offline and clears its countdown. Android ignores late state replies from a stopped session.
+- Checking local protection status on Android leaves pending Home Assistant commands intact.
+- After a Home Assistant reconnect, the desktop host retries outstanding stops for expired tests and restores outputs needed by a continuing local alarm. Timed tests are tracked independently of the selected output list. A disconnected host cannot stop a remote siren until it reconnects.
+
 ## [2.4.6]
 
 - The desktop header shows the full camera fault message when space allows. Details wrap beside the toolbar or move to their own row in compact windows.

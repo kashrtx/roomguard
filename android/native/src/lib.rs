@@ -74,7 +74,7 @@ impl State {
             _ => {}
         }
         // The audio output can sleep after short tones, speech and siren decay.
-        let seconds = if matches!(cmd, AudioCmd::Speak(_)) { 16 } else if matches!(cmd, AudioCmd::Bell(_)) { 5 } else { 1 };
+        let seconds = if matches!(cmd, AudioCmd::Bell(_)) { 5 } else { 1 };
         self.lease = self.lease.max(seconds * RATE);
         self.synth.apply(cmd);
     }
@@ -87,7 +87,7 @@ impl State {
     }
 
     fn audio_pending(&self) -> bool {
-        self.lease > 0 || self.pattern != Pattern::Off || (self.show_siren && self.bell != BellPattern::Off)
+        self.lease > 0 || self.synth.keypad_audio_pending() || self.pattern != Pattern::Off || (self.show_siren && self.bell != BellPattern::Off)
     }
 
     fn tick(&mut self) -> Value {
@@ -253,6 +253,12 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_destroy(_: JNIEnv, _:
     unsafe { drop(Box::from_raw(handle as *mut Mutex<State>)) };
 }
 
+// A status check must not advance the panel or drain pending Home Assistant commands.
+#[no_mangle]
+pub extern "system" fn Java_org_roomguard_keypad_PanelCore_active(_: JNIEnv, _: JClass, handle: jlong) -> jboolean {
+    u8::from(state(handle).panel.protection_active(Instant::now()))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_roomguard_keypad_PanelCore_snapshot(env: JNIEnv, _: JClass, handle: jlong) -> jstring {
     string(&env, state(handle).tick().to_string())
@@ -297,6 +303,10 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_changeCode(mut env: J
     1
 }
 
+fn remote_voice_level(packet: &Value) -> u8 {
+    packet["voice_level"].as_u64().unwrap_or(3).min(7) as u8
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_roomguard_keypad_PanelCore_audioRemote(mut env: JNIEnv, _: JClass, handle: jlong, which: jint,
     level: jint, siren_enabled: jboolean, remote: JString) {
@@ -306,7 +316,7 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_audioRemote(mut env: 
     let panel_model = model(which);
     state.synth.apply(AudioCmd::Voice(voice_for(panel_model)));
     state.synth.apply(AudioCmd::BuzzerLevel(level.clamp(0, 20) as u8));
-    state.synth.apply(AudioCmd::VoiceLevel(packet["voice_level"].as_u64().unwrap_or(3).min(3) as u8));
+    state.synth.apply(AudioCmd::VoiceLevel(remote_voice_level(&packet)));
     if let Ok(siren) = serde_json::from_value::<SirenModel>(packet["siren"].clone()) {
         state.synth.apply(AudioCmd::Siren { model: siren, warble: true });
     }
@@ -344,6 +354,10 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_render(env: JNIEnv, _
         return 0;
     }
     let length = (length as usize).min(4096);
+    // Let the last buffered samples reach the speaker before releasing AudioTrack.
+    if state.synth.keypad_audio_pending() {
+        state.lease = state.lease.max(RATE / 5);
+    }
     state.lease = state.lease.saturating_sub(length);
     state.frames.clear();
     for _ in 0..length {
@@ -379,6 +393,31 @@ pub extern "system" fn Java_org_roomguard_keypad_PanelCore_memoResult(env: JNIEn
 mod android_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn paired_voice_volume_preserves_all_host_levels() {
+        for level in 0u8..=7 {
+            assert_eq!(remote_voice_level(&json!({"voice_level": level})), level);
+        }
+        assert_eq!(remote_voice_level(&json!({})), 3);
+        assert_eq!(remote_voice_level(&json!({"voice_level": 256})), 7);
+    }
+
+    #[test]
+    fn audio_sleeps_only_after_memo_finishes() {
+        let mut state = State::new(Model::Vista20p, "", Vec::new());
+        state.play(AudioCmd::PlayMemo(audio::memo::Clip { samples: vec![0.35; 32000].into(), rate: 16000 }));
+        for _ in 0..RATE {
+            state.synth.next();
+        }
+        state.lease = state.lease.saturating_sub(RATE);
+        assert!(state.audio_pending());
+        assert!((0..RATE / 10).any(|_| state.synth.next().abs() > 0.01));
+        for _ in 0..RATE + 10 {
+            state.synth.next();
+        }
+        assert!(!state.audio_pending());
+    }
 
     #[test]
     fn practice_input_and_audio_use_each_real_panel() {

@@ -1,5 +1,5 @@
 //! VistaGuard 20P Alpha Display Voice Keypad (6160V form factor), re-badged RmG:
-//! wide glossy pearl-white rectangular ABS housing, 4 tapered speaker grille
+//! wide glossy pearl-white rectangular ABS housing, 4 recessed speaker grille
 //! vents on the upper-left, oval ARMED / READY / MSG LEDs on the lower-left,
 //! sculpted angled visor with emerald-green backlit 2x16 dot-matrix LCD,
 //! 4 vertical backlit function keys (A-D) that remain exposed through a cutout
@@ -9,7 +9,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Stroke, Vec2};
 
 use super::{KeyInput, Xf};
 use crate::audio::AudioHandle;
@@ -90,19 +90,16 @@ pub fn draw(
         Stroke::new(xf.s(0.9), alpha(Color32::WHITE, 0.55 * l)),
     );
 
-    // 4. Upper-left 6160V voice speaker grille: 4 horizontal tapered vents
+    // 4. Upper-left 6160V voice speaker grille: 4 horizontal vents
     for (i, half_w) in [25.0f32, 28.0, 28.0, 25.0].iter().enumerate() {
         let vy = BY + 36.0 + i as f32 * 11.5;
         let cx = BX + 54.0;
-        let slot = [
-            xf.p(cx - half_w, vy + 0.6), xf.p(cx - half_w * 0.64, vy - 0.8),
-            xf.p(cx, vy - 1.4), xf.p(cx + half_w * 0.64, vy - 0.8),
-            xf.p(cx + half_w, vy + 0.6), xf.p(cx, vy + 1.2),
-        ];
-        p.add(Shape::convex_polygon(slot.to_vec(), dim(Color32::from_rgb(0x28, 0x2B, 0x2E), l.max(0.25)), Stroke::NONE));
-        p.line_segment(
-            [xf.p(cx - half_w * 0.7, vy + 1.5), xf.p(cx + half_w * 0.7, vy + 1.5)],
-            Stroke::new(xf.s(0.65), alpha(Color32::WHITE, 0.40 * l)),
+        let slot = xf.r(cx - half_w, vy - 1.45, half_w * 2.0, 2.9);
+        let round = xf.s(1.45);
+        p.rect_filled(slot.translate(Vec2::new(0.0, xf.s(0.75))), round, alpha(Color32::WHITE, 0.85 * l));
+        paint::grad_rrect(
+            &p, slot, round, dim(Color32::from_rgb(15, 16, 17), l),
+            dim(Color32::from_rgb(68, 69, 68), l), Some(Stroke::new(xf.s(0.35), dim(Color32::DARK_GRAY, l))),
         );
     }
 
@@ -125,6 +122,13 @@ pub fn draw(
     draw_oval_led(&p, &xf, BX + 24.0, BY + 144.0, "ARMED", led_armed, Color32::from_rgb(0xFF, 0x3B, 0x2F), l, t, view.all_on);
     draw_oval_led(&p, &xf, BX + 24.0, BY + 178.0, "READY", led_ready, Color32::from_rgb(0x30, 0xE8, 0x52), l, t, view.all_on);
     draw_oval_led(&p, &xf, BX + 24.0, BY + 210.0, "MSG", led_msg, Color32::from_rgb(0xFF, 0x3B, 0x2F), l, t, view.all_on);
+
+    // Recessed microphone below the indicator plate.
+    let mic = xf.p(BX + 49.0, BY + 240.0);
+    p.circle_filled(mic + Vec2::new(0.0, xf.s(0.6)), xf.s(1.6), alpha(Color32::WHITE, l));
+    p.circle_filled(mic, xf.s(1.5), dim(Color32::from_gray(43), l));
+    p.text(mic + Vec2::new(xf.s(4.5), 0.0), Align2::LEFT_CENTER, "MIC",
+        theme::semi(xf.s(5.5)), dim(Color32::from_gray(88), l));
 
     // 6. Sculpted upper-right visor with slight upward-sloping top arch
     let visor_pts = vec![
@@ -300,10 +304,11 @@ fn draw_lcd(
     let dot_h = (row_h * 0.80) / 7.0;
     let blink_on = (t * 2.0) as u64 % 2 == 0;
 
+    let mut dots = paint::LcdDots::new(p);
     for (row, text) in lines.iter().enumerate() {
-        let chars: Vec<char> = text.chars().take(16).collect();
+        let mut chars = text.chars();
         for col in 0..16 {
-            let ch = chars.get(col).copied().unwrap_or(' ');
+            let ch = chars.next().unwrap_or(' ');
             let glyph = lcd_font::glyph(ch);
             let ox = inner.left() + col as f32 * cell_w + (cell_w - dot_w * 5.0) * 0.5;
             let oy = inner.top() + row as f32 * row_h + (row_h - dot_h * 7.0) * 0.5;
@@ -317,10 +322,10 @@ fn draw_lcd(
                     );
                     if on {
                         // Optical polarizer drop shadow
-                        p.rect_filled(r.translate(Vec2::new(0.7, 0.9)), 0.0, alpha(ink_on, 0.18));
-                        p.rect_filled(r, 0.0, ink_on);
+                        dots.dot(r.translate(Vec2::new(0.7, 0.9)), alpha(ink_on, 0.18));
+                        dots.dot(r, ink_on);
                     } else {
-                        p.rect_filled(r, 0.0, ink_ghost);
+                        dots.dot(r, ink_ghost);
                     }
                 }
             }
@@ -330,10 +335,11 @@ fn draw_lcd(
                     Pos2::new(ox, oy + 7.2 * dot_h),
                     Vec2::new(dot_w * 5.0 - 0.5, (dot_h * 0.85).max(1.1)),
                 );
-                p.rect_filled(cur, 0.0, ink_on);
+                dots.dot(cur, ink_on);
             }
         }
     }
+    dots.paint(p);
 }
 
 fn draw_vista_key(
@@ -348,6 +354,12 @@ fn draw_vista_key(
     is_fn: bool,
 ) {
     let r = if down { rect.translate(Vec2::new(0.0, xf.s(1.2))) } else { rect };
+    let well = rect.expand(xf.s(1.15));
+    paint::grad_rrect(p, well, xf.s(3.6), dim(Color32::from_rgb(125, 126, 119), l),
+        dim(Color32::from_rgb(206, 205, 198), l), Some(Stroke::NONE));
+    if !down {
+        p.rect_filled(rect.translate(Vec2::new(xf.s(0.3), xf.s(1.35))), xf.s(2.8), Color32::from_black_alpha(86));
+    }
     // Subtle green translucent backlight bleed around rubber keys
     if bl > 0.15 {
         p.rect_filled(
@@ -359,25 +371,37 @@ fn draw_vista_key(
     let top_col = if is_fn {
         dim(Color32::from_rgb(0xEB, 0xED, 0xEC), l.max(0.35))
     } else {
-        dim(Color32::from_rgb(0xD9, 0xE1, 0xE4), l.max(0.35))
+        dim(Color32::from_rgb(0xE6, 0xE7, 0xE1), l.max(0.35))
     };
     let bot_col = if down {
         dim(Color32::from_rgb(0xA9, 0xB5, 0xBA), l.max(0.35))
     } else {
-        dim(Color32::from_rgb(0xBD, 0xC8, 0xCD), l.max(0.35))
+        dim(Color32::from_rgb(0xC5, 0xCA, 0xC2), l.max(0.35))
     };
-    paint::grad_rrect(
-        p,
-        r,
-        xf.s(2.8),
-        top_col,
-        bot_col,
-        Some(Stroke::new(0.9_f32, dim(Color32::from_rgb(0x8A, 0x8E, 0x88), l.max(0.35)))),
+    paint::molded_key(
+        p, r, xf.s(2.8), top_col, bot_col,
+        Stroke::new(xf.s(0.4), dim(Color32::from_rgb(0x8A, 0x8E, 0x88), l.max(0.35))), down,
     );
-    let ink = dim(Color32::from_rgb(0x1E, 0x22, 0x20), l.max(0.55));
+    let ink = mix(dim(Color32::from_rgb(0x1E, 0x22, 0x20), l.max(0.55)),
+        Color32::from_rgb(0xCB, 0xFF, 0xB5), (1.0 - l) * bl);
     if is_fn {
         p.text(r.center(), Align2::CENTER_CENTER, sub, theme::semi(xf.s(7.6)), ink);
-    } else if sub.is_empty() {
+        return;
+    }
+    // Secondary legends from the 6160V voice guide. Keep the primary
+    // digits full size even on compact panels.
+    let voice = match big {
+        "1" => "RECORD",
+        "2" => "VOLUME",
+        "3" => "PLAY  +",
+        "6" => "VOL  −",
+        "*" => "STATUS",
+        "0" => "VOICE",
+        "#" => "FUNCTION",
+        _ => "",
+    };
+    let secondary = if xf.s(5.4) >= 6.0 { voice } else { "" };
+    if sub.is_empty() && secondary.is_empty() {
         p.text(r.center(), Align2::CENTER_CENTER, big, theme::semi(xf.s(12.5)), ink);
     } else {
         p.text(
@@ -387,13 +411,17 @@ fn draw_vista_key(
             theme::semi(xf.s(12.0)),
             ink,
         );
-        p.text(
-            Pos2::new(r.right() - xf.s(5.0), r.center().y + xf.s(0.5)),
-            Align2::RIGHT_CENTER,
-            sub,
-            theme::semi(xf.s(6.6)),
-            ink,
-        );
+        let right = r.right() - xf.s(4.5);
+        let y = r.center().y;
+        if !sub.is_empty() {
+            let offset = if secondary.is_empty() { 0.0 } else { -3.6 };
+            p.text(Pos2::new(right, y + xf.s(offset)), Align2::RIGHT_CENTER, sub, theme::semi(xf.s(6.6)), ink);
+        }
+        if !secondary.is_empty() {
+            let offset = if sub.is_empty() { 0.0 } else { 4.0 };
+            let voice_ink = mix(ink, Color32::from_rgb(42, 71, 91), 0.85 * l);
+            p.text(Pos2::new(right, y + xf.s(offset)), Align2::RIGHT_CENTER, secondary, theme::semi(xf.s(5.4)), voice_ink);
+        }
     }
 }
 
@@ -506,7 +534,7 @@ fn draw_flip_cover(ui: &mut egui::Ui, p: &Painter, xf: &Xf, open: f32, l: f32) -
                 "Chime:    Code + CHIME (9)",
                 "Bypass:   Code + BYPASS + Zn",
                 "Test:     Code + TEST (5) + 0",
-                "Status:   # + * (Voice)",
+                "Status:   # + 0 + * (Voice)",
             ] {
                 p.text(Pos2::new(card.left() + xf.s(7.0), y), Align2::LEFT_TOP, line, theme::regular(xf.s(7.4)), ink);
                 y += xf.s(11.8);

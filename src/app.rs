@@ -719,7 +719,7 @@ impl RoomGuardApp {
         }
         if view.bell {
             let a = ((t * 3.5).sin() * 0.5 + 0.5) as f32;
-            p.rect_stroke(rect.shrink(1.5), 0.0, Stroke::new(3.0, paint::alpha(theme::RED, 0.55 + 0.38 * a)));
+            p.rect_stroke(rect.shrink(1.5), 0.0, Stroke::new(3.0_f32, paint::alpha(theme::RED, 0.55 + 0.38 * a)));
         }
     }
 
@@ -733,7 +733,7 @@ impl RoomGuardApp {
         let fill = theme::PANEL;
         let ink = theme::TEXT;
         ui.painter().rect_filled(bar, 0.0, fill);
-        ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, paint::mix(fill, ink, 0.19)));
+        ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0_f32, paint::mix(fill, ink, 0.19)));
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(12.0, 3.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(RichText::new(label).font(theme::semi(12.0)).color(ink));
@@ -994,7 +994,8 @@ impl RoomGuardApp {
         }
         let target = if self.cfg.ui.lights_on { 1.0 } else { 0.0 };
         if (self.lights - target).abs() > 0.002 {
-            self.lights += (target - self.lights) * 0.18;
+            let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+            self.lights += (target - self.lights) * (1.0 - (-12.0 * dt).exp());
             ctx.request_repaint();
         } else {
             self.lights = target;
@@ -1059,12 +1060,9 @@ impl RoomGuardApp {
         }
 
         // Pressing Escape while drawing a zone cancels draw mode instead of pressing '#' on the keypad.
-        if self.camera_view.draw != views::camera::Draw::Off && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.camera_view.draw = views::camera::Draw::Off;
-        }
-
+        let drawing = self.camera_view.drawing_input(ctx.input(|i| i.key_pressed(egui::Key::Escape)));
         let setup_visible = self.setup.is_some() && !layout_locked;
-        let modal = setup_visible || self.settings.open || self.close_dialog || self.camera_view.draw != views::camera::Draw::Off;
+        let modal = setup_visible || self.settings.open || self.close_dialog || drawing;
         if layout_locked && !self.close_dialog {
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
